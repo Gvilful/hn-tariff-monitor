@@ -187,7 +187,10 @@ echo "https://你的新地址" > deploy/site_url.txt
 ./run.sh checksite  # 五项核对确认没问题
 ```
 
-### A0. 当前运行方式：GitHub Actions 定时跑（不依赖本机）
+### A0. 当前运行方式：GitHub Actions 定时跑（不依赖本机）——**已启用，云端首跑成功（run #2 全步骤 success）**
+
+> 2026-12-02 18:56 实测：手动 dispatch 触发，checkout → 装依赖 → 拉 state → 抓取 1537 条 → 比对无变化（正确跳过发信）→ 建站 → 回写 state → 发布（纯增量 1 个文件）→ 汇总，全部 success。
+> **本地 `./run.sh loop` 已停止**，不要再同时跑两边（state 同步能防止大部分重复报警，但没必要冒这个险）。
 
 **为什么改成这个**：之前是手机上的常驻进程 `./run.sh loop`，但 Android 会因内存紧张把整个 proot 容器回收，进程和容器一起消失；容器里没有 crond，没人能把它拉起来。**历史上四次停更（11-30、12-01、12-02 各一次、12-02 再次）全是这个原因**，日志每次都停在上一轮末尾、没有 traceback，`who -b` 的启动时间却没变——说明是 App 容器重启而不是手机重启。
 
@@ -443,7 +446,7 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 |---|---|
 | `./run.sh init` | 首次初始化：抓一轮、建基线、发一封测试邮件 |
 | `./run.sh once` | 手动跑一轮（抓取 → 比对 → 有变化发信 → 建站 → 推送） |
-| `./run.sh loop` | 常驻监控，每 `HN_CHECK_INTERVAL_HOURS` 小时一轮（**已改为 Actions，一般不用**） |
+| `./run.sh loop` | 常驻监控，每 `HN_CHECK_INTERVAL_HOURS` 小时一轮（**已停用——Actions 接管，勿两边同跑**） |
 | `./run.sh test` | 只发一封测试邮件，验证 SMTP 与邮件按钮 |
 | `./run.sh build` | 只重新生成站点数据，不抓取、不发信 |
 | `./run.sh ghpages` | **发布到 GitHub Pages（站点托管）**，幂等，可重复执行 |
