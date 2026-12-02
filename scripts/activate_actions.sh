@@ -20,14 +20,15 @@ if [ ! -f "$SRC" ]; then
   exit 1
 fi
 
+# 本地文件一致不代表仓库里也有：之前这里直接 exit 0，
+# 结果首次执行时明明「内容一致」却什么都没推上去。
 if [ -f "$DST" ] && cmp -s "$SRC" "$DST"; then
-  echo "✓ $DST 已就位，内容一致"
-  exit 0
+  echo "✓ $DST 本地已就位，内容一致（下面确认仓库里是否也有）"
+else
+  mkdir -p .github/workflows
+  cp "$SRC" "$DST"
+  echo "已复制到 $DST"
 fi
-
-mkdir -p .github/workflows
-cp "$SRC" "$DST"
-echo "已复制到 $DST"
 
 echo
 echo "推送到仓库…"
