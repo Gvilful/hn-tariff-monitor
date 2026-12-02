@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -20,6 +21,9 @@ from hntariff import config
 
 API = os.getenv("GH_API_BASE", "https://api.github.com")
 TIMEOUT = int(os.getenv("HN_PUBLISH_TIMEOUT", "40"))
+# 网络抖动重试：总尝试次数与退避基数（秒），第 n 次等 n*BACKOFF
+RETRY_TIMES = int(os.getenv("HN_PUBLISH_RETRIES", "3"))
+RETRY_BACKOFF = float(os.getenv("HN_PUBLISH_BACKOFF", "2"))
 # GitHub 只接受非空 blob，0 字节文件直接跳过（Pages 上也不影响）
 TEXT_EXT = (".html", ".css", ".js", ".json", ".txt", ".svg", ".md", ".webmanifest")
 SKIP_DIRS = ("__pycache__", ".git")
@@ -39,15 +43,32 @@ def _api(method: str, path: str, token: str, body: dict | None = None) -> dict:
     if data is not None:
         req.add_header("Content-Type", "application/json")
     ctx = ssl.create_default_context()
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
-            raw = r.read().decode("utf-8", "replace")
-            return json.loads(raw) if raw.strip() else {}
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", "replace")[:300]
-        raise PublishError(f"{method} {path} → {e.code} {raw}") from None
-    except urllib.error.URLError as e:
-        raise PublishError(f"{method} {path} → 网络错误 {e.reason}") from None
+
+    # 网络层失败要重试：实测在移动网络下发 blob 会偶发
+    # `The write operation timed out` / `Connection reset by peer`，
+    # 一次抖动就让整轮状态回写丢掉，下一轮就得靠旧基线比，容易重复报警。
+    # 只重试网络错误与 5xx；4xx 是请求本身的问题，重试没有意义。
+    last = ""
+    for attempt in range(1, RETRY_TIMES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
+                raw = r.read().decode("utf-8", "replace")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", "replace")[:300]
+            if e.code >= 500 and attempt < RETRY_TIMES:
+                last = f"{e.code} {raw}"
+                time.sleep(RETRY_BACKOFF * attempt)
+                continue
+            raise PublishError(f"{method} {path} → {e.code} {raw}") from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            reason = getattr(e, "reason", e)
+            last = f"网络错误 {reason}"
+            if attempt < RETRY_TIMES:
+                time.sleep(RETRY_BACKOFF * attempt)
+                continue
+            raise PublishError(f"{method} {path} → {last}") from None
+    raise PublishError(f"{method} {path} → {last}")
 
 
 def _blob_sha(blob: bytes) -> str:
