@@ -423,6 +423,8 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 | `GH_BRANCH` | `gh-pages` | 发布到的分支名 |
 | `HN_AUTO_PUBLISH` | `1` | 每轮抓取后自动推送到 Pages；填 `0` 关闭 |
 | `HN_PUBLISH_TIMEOUT` | `40` | 单次发布请求超时（秒） |
+| `HN_PUBLISH_RETRIES` | `3` | GitHub API 网络失败重试次数（只重试网络错误与 5xx，4xx 不重试） |
+| `HN_PUBLISH_BACKOFF` | `2` | 重试退避基数（秒），第 n 次等 n×基数 |
 | `HN_STATE_BRANCH` | `state` | 存快照的分支名（Actions 无状态环境靠它记住上一版） |
 | `HN_STATE_SYNC` | `1` | 是否在本地进程里也同步 state 分支；`0` 关闭（纯本地用） |
 | `HN_STATE_PULL` | `1` | 每轮开头是否从 state 分支拉基线；Actions 里设 `0` 避免重复拉 |
@@ -578,12 +580,20 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 | 12 | `ghpages` 改分支 403 时提示「token 需要 Pages → Read and write」 | 实测 `PUT /pages` 的响应头是 `pages=write,administration=write` —— **同样是缺 administration，按原提示去改 token 白费功夫** | 文案改为「不用改 token，去 Settings → Pages 手动选分支」；并在脚本顶部补全四个接口的权限对照 |
 | 13 | `jget()` 忘了剥 `api()` 返回的 `{"status","body"}` 外层 | 分支名取到空值，误走改配置分支，又报 403 | 先剥一层 body 再按点分路径取值 |
 | 14 | `checksite` 只查「能不能打开」 | 站点在 Pages 上，**监控进程死了页面照样能开**，只是数据停住 —— 完全没人知道 | 新增第 ④ 项数据新鲜度：超 2 个检查周期即 `⚠` 并返回码 1 |
-| 15 | `verify` 固定 `setTimeout` 等渲染 | 慢网/CDN 抖动下拿到占位符，**误报前端坏了** | 改为每 400ms 轮询，最长 30s（见第 18 条进一步修正） |
-| 18 | `verify` 两个隐患：断言写死 `1,546`、轮询只看 `stTotal` | ①源站 2026-12-01 真实下架 9 条后条数变 1537，**把正常数据当成失败**；②`stTotal` 来自很小的 `latest.json`，而卡片要等 821KB 的 `current.json`，在 jsdom 里 fetch 该文件实测要 8~12 秒（偶尔 20 秒不返回），**偶发「卡片 0 张」误报** | ①改为先读线上 `latest.json` 取真值再比对，不写死数字；②数据改用 node 原生 fetch（0.7~3 秒）预取后喂给 jsdom 渲染，并等 `__HN__.itemCount > 0`；断言扩到 6 项，连跑 5 次全过 |
-| 16 | `run.sh` 丢弃 `$2` 之后的位置参数 | `./run.sh checksite --fix` 的 `--fix` **完全不生效**，地址仍是死链 | 加 `shift \|\| true` + `"$@"` 透传 |
-| 17 | token 作为 argv 传给 `node -e` | `ps -ef` 里**任何人都能看到完整 token**（实测可复现） | 改走 `GH_T="$TOKEN" node -e`，node 端读 `process.env.GH_T`；复测 8 次 `ps` 扫描 0 命中 |
+| 15 | `verify` 固定 `setTimeout` 等渲染 | 慢网/CDN 抖动下拿到占位符，**误报前端坏了** | 改为每 400ms 轮询，最长 30s（见第 16 条进一步修正） |
+| 16 | `verify` 两个隐患：断言写死 `1,546`、轮询只看 `stTotal` | ①源站 2026-12-01 真实下架 9 条后条数变 1537，**把正常数据当成失败**；②`stTotal` 来自很小的 `latest.json`，而卡片要等 821KB 的 `current.json`，在 jsdom 里 fetch 该文件实测要 8~12 秒（偶尔 20 秒不返回），**偶发「卡片 0 张」误报** | ①改为先读线上 `latest.json` 取真值再比对，不写死数字；②数据改用 node 原生 fetch（0.7~3 秒）预取后喂给 jsdom 渲染，并等 `__HN__.itemCount > 0`；断言扩到 6 项，连跑 5 次全过 |
+| 17 | `run.sh` 丢弃 `$2` 之后的位置参数 | `./run.sh checksite --fix` 的 `--fix` **完全不生效**，地址仍是死链 | 加 `shift \|\| true` + `"$@"` 透传 |
+| 18 | token 作为 argv 传给 `node -e` | `ps -ef` 里**任何人都能看到完整 token**（实测可复现） | 改走 `GH_T="$TOKEN" node -e`，node 端读 `process.env.GH_T`；复测 8 次 `ps` 扫描 0 命中 |
 
 **队友在 `notifier.py` 里修的一个隐蔽 bug**：QQ 邮箱收到错误授权码时**先回 535 再立刻断连**，`smtplib.login()` 抛的是 `SMTPServerDisconnected`；而 `SMTPException` 继承自 `OSError`，错误分类器会把它误报成「**网络不通或被墙**」——用户填错授权码时会被误导去查网络。已改为手工走 `AUTH LOGIN` 读真实 535，并把 `SMTPServerDisconnected` 排在 `OSError` 之前判断，加了回归用例 `[6b]`。
+
+### 新增的三条（方案 A 落地阶段）
+
+| # | 缺陷 | 后果 | 修复 |
+|---|---|---|---|
+| 19 | `resolve_repo()` 只靠 `GET /user` 拿用户名 | Actions 里的 `GITHUB_TOKEN` 是 GitHub App 的 installation token，`GET /user` 对它返回 **403**（`Resource not accessible by integration`），工作流第一轮就卡在拉状态 | 改为先读 `GITHUB_REPOSITORY`（Actions 自动注入，格式 `owner/repo`），其次 `GH_REPO`，最后才退到 `GET /user`。前两者都不发网络请求，还少一次往返 |
+| 20 | `--once` 在 SMTP 未配置时正常退出 | Actions 显示绿色「成功」但一封邮件都没发——静默失败 | 入口处校验，缺配置直接 `return 2` 并打印缺哪几项 |
+| 21 | GitHub API 写操作没有重试 | 移动网络下实测 `POST /git/blobs → The write operation timed out`，一次抖动丢掉整轮状态回写，下轮只能靠旧基线比，容易重复报警 | `_api()` 加退避重试（默认 3 次、基数 2 秒）。只重试网络错误与 5xx；4xx 不重试（请求本身有问题，重试无意义）。实测：网络错误重试 3 次后成功、403 只尝试 1 次 |
 
 ## 十二、需要你（用户）提供或确认的凭据
 
