@@ -40,5 +40,7 @@ case "$MODE" in
   ghpages)   exec bash scripts/publish_github_pages.sh "$@" ;;
   tunnel)    exec bash scripts/watch_tunnel.sh ;;
   keepalive)  exec bash scripts/keepalive.sh ;;
-  *)     echo "用法: $0 {init|once|loop|test|build|checksite|verify|publish|surge|ghpages|tunnel|keepalive}"; exit 1 ;;
+  activate-actions) exec bash scripts/activate_actions.sh ;;
+  pushcode)  exec env PYTHONPATH="$PWD/src" python3 scripts/push_code.py "$@" ;;
+  *)     echo "用法: $0 {init|once|loop|test|build|checksite|verify|publish|surge|ghpages|tunnel|keepalive|activate-actions|pushcode}"; exit 1 ;;
 esac

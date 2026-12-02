@@ -1,0 +1,96 @@
+name: 资费监控
+
+# 为什么用 Actions 而不是本机常驻进程
+# ---------------------------------
+# 本机（Android 上的 proot 容器）会被系统低内存杀手回收，进程和容器一起
+# 消失，而容器里没有 crond，没人能把它拉起来。历史上三次停更都是这个原因。
+# GitHub Actions 的 runner 与手机完全无关，手机睡着/被回收都不影响。
+#
+# 状态怎么跨轮保留
+# --------------
+# runner 是无状态的，每轮都是全新容器，本地 snapshots/ 不存在。
+# 不处理的话每轮都会走「首次建立基线」分支，永远比不出变化。
+# 所以跑之前从 `state` 分支拉快照，跑完再增量推回去（见 state_store.py）。
+
+on:
+  schedule:
+    # 每 6 小时一次。注意 GitHub 的 cron 用 UTC，高峰期可能延迟十几分钟。
+    # 01/07/13/19 UTC == 09/15/21/03 北京时间
+    - cron: "0 1,7,13,19 * * *"
+  workflow_dispatch:        # 手动触发，用于验证与补跑
+
+# 同一时刻只跑一个，避免两轮同时写 state 分支互相覆盖
+concurrency:
+  group: tariff-monitor
+  cancel-in-progress: false
+
+permissions:
+  contents: write           # 推 state 分支与 gh-pages 分支都需要
+
+env:
+  PYTHONPATH: ${{ github.workspace }}/src
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15     # 抓取实测约 30~80 秒，留足重试余量
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: pip install -r requirements.txt
+
+      # 拉取失败必须中止：带着空基线跑一轮会把「首次建基线」当成正常结果，
+      # 等于静默跳过了一整轮比对——这正是要避免的静默失败。
+      - name: 拉取上一轮快照（state 分支）
+        env:
+          HN_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python -m hntariff.state_store pull > /tmp/pull.json
+          cat /tmp/pull.json
+          python scripts/workflow_gate.py pull /tmp/pull.json
+
+      # 抓取失败不会让 --once 返回非 0（它会走告警邮件分支并正常退出），
+      # 所以这里只看进程本身有没有崩。
+      - name: 抓取 + 比对 + 发信 + 发布站点
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_TO: ${{ secrets.SMTP_TO }}
+          SMTP_FROM_NAME: 湖南移动资费监控
+          HN_CHECK_INTERVAL_HOURS: "6"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HN_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HN_AUTO_PUBLISH: "1"
+        run: python -u -m hntariff.main --once
+
+      # 即使上一步失败也要回写：runs.json 里那条失败记录本身
+      # 就是「抓取失败要单独告警」的证据链，不能因为失败就丢掉。
+      - name: 回写快照（state 分支）
+        if: always()
+        env:
+          HN_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HN_STATE_COMMIT_MSG: 监控状态 ${{ github.run_id }}
+        run: |
+          python -m hntariff.state_store push > /tmp/push.json
+          cat /tmp/push.json
+          python scripts/workflow_gate.py push /tmp/push.json
+
+      - name: 汇总
+        if: always()
+        run: |
+          {
+            echo "### 本轮结果"
+            echo ""
+            echo "- 触发方式：\`${{ github.event_name }}\`"
+            echo "- 结论：\`${{ job.status }}\`"
+            echo "- 站点：https://gvilful.github.io/hn-tariff-monitor/"
+          } >> "$GITHUB_STEP_SUMMARY"
