@@ -37,8 +37,20 @@ from .publish import (
     resolve_repo,
 )
 
-# 存到 state 分支的三份文件（相对 SNAPSHOT_DIR）
-STATE_FILES = ("baseline.json", "history.json", "runs.json")
+# 存到 state 分支的文件：逻辑名 -> 本地相对 PROJECT_ROOT 的路径
+#
+# 为什么把 publish_state.json 也算进来：publish.py 用它记录「上次发布时各
+# 文件的归一化 sha」，靠它跳过未变文件。runner 是全新容器，这个文件不存在
+# 时增量判断失效，1.8MB 的 current.json 会整份重传——实测就是这么发生的。
+STATE_MAP = {
+    "baseline.json": "snapshots/baseline.json",
+    "history.json": "snapshots/history.json",
+    "runs.json": "snapshots/runs.json",
+    "publish_state.json": "deploy/.publish_state.json",
+}
+# 快照目录被 HN_SNAPSHOT_DIR 覆盖时，前三份跟着走；publish_state 固定在 deploy/
+SNAPSHOT_KEYS = ("baseline.json", "history.json", "runs.json")
+STATE_FILES = tuple(STATE_MAP)
 
 # 比对用的归一化字段：这些字段每轮必变但不影响「数据是否真的变了」
 _VOLATILE = {
@@ -47,6 +59,13 @@ _VOLATILE = {
 
 # 本地记录「上次推上去的归一化 sha」，避免重复上传
 _STATE_FILE = os.path.join(config.PROJECT_ROOT, "deploy", ".state_publish.json")
+
+
+def _local_path(name: str, snapshot_dir: str) -> str:
+    """逻辑名 -> 本地绝对路径。快照三件套跟着 snapshot_dir 走。"""
+    if name in SNAPSHOT_KEYS:
+        return os.path.join(snapshot_dir, name)
+    return os.path.join(config.PROJECT_ROOT, STATE_MAP[name])
 
 
 def state_branch() -> str:
@@ -141,7 +160,7 @@ def pull(snapshot_dir: str | None = None, token: str | None = None) -> dict:
     got = 0
     missing = 0
     for name in STATE_FILES:
-        sha = online.get(f"snapshots/{name}")
+        sha = online.get(STATE_MAP[name])
         if not sha:
             missing += 1
             continue
@@ -152,39 +171,39 @@ def pull(snapshot_dir: str | None = None, token: str | None = None) -> dict:
             return {"ok": False, "found": False, "files": got, "error": str(e)}
         if b.get("encoding") != "base64" or not b.get("content"):
             return {"ok": False, "found": False, "files": got,
-                    "error": f"snapshots/{name} 返回内容为空（blob {sha[:8]}）"}
+                    "error": f"{STATE_MAP[name]} 返回内容为空（blob {sha[:8]}）"}
         try:
             raw = base64.b64decode(b["content"], validate=False)
         except Exception as e:                            # noqa: BLE001
             return {"ok": False, "found": False, "files": got,
-                    "error": f"snapshots/{name} 解码失败：{e}"}
+                    "error": f"{STATE_MAP[name]} 解码失败：{e}"}
         if not raw:
             return {"ok": False, "found": False, "files": got,
-                    "error": f"snapshots/{name} 解出 0 字节（blob {sha[:8]}）"}
+                    "error": f"{STATE_MAP[name]} 解出 0 字节（blob {sha[:8]}）"}
         # 关键文件做一次可解析性校验：宁可这里失败，也不要带着坏基线往下跑
         if name.endswith(".json"):
             try:
                 json.loads(raw)
             except Exception as e:                        # noqa: BLE001
                 return {"ok": False, "found": False, "files": got,
-                        "error": f"snapshots/{name} 不是合法 JSON：{e}"}
-        target = os.path.join(sdir, name)
+                        "error": f"{STATE_MAP[name]} 不是合法 JSON：{e}"}
+        target = _local_path(name, sdir)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
         tmp = target + ".tmp"
         with open(tmp, "wb") as f:
             f.write(raw)
         os.replace(tmp, target)
         got += 1
 
-    if got == 0:
-        # 分支存在但三份文件都缺：当成首次运行，下一轮会重新建基线
-        if missing == len(STATE_FILES):
-            return {"ok": True, "found": False, "files": 0, "error": ""}
-        return {"ok": False, "found": False, "files": 0,
-                "error": f"state 分支里缺少快照文件（缺 {missing}/{len(STATE_FILES)}）"}
+    # 只要 baseline 在就能比对，其余文件（runs/history/publish_state）
+    # 缺了都能重建或退化为「多重传一次」，不算失败。
+    if "baseline.json" not in {n for n in STATE_FILES if online.get(STATE_MAP[n])}:
+        # 分支存在但没有 baseline：当成首次运行，本轮会重建基线
+        return {"ok": True, "found": False, "files": got, "error": ""}
     if missing:
-        # 部分缺失：baseline 在就够比对，其余可重建，不算失败
+        lost = [n for n in STATE_FILES if not online.get(STATE_MAP[n])]
         return {"ok": True, "found": True, "files": got,
-                "error": f"部分文件缺失（{missing} 个），已按现有文件继续"}
+                "error": f"部分文件缺失（{', '.join(lost)}），已按现有文件继续"}
     return {"ok": True, "found": True, "files": got, "error": ""}
 
 
@@ -207,7 +226,7 @@ def push(snapshot_dir: str | None = None, token: str | None = None) -> dict:
         # 收集存在的状态文件
         files: list[tuple[str, bytes]] = []
         for name in STATE_FILES:
-            full = os.path.join(sdir, name)
+            full = _local_path(name, sdir)
             if not os.path.isfile(full):
                 continue
             with open(full, "rb") as f:
@@ -235,7 +254,7 @@ def push(snapshot_dir: str | None = None, token: str | None = None) -> dict:
         tree = []
         changed = 0
         for name, blob in files:
-            rel = f"snapshots/{name}"
+            rel = STATE_MAP[name]
             nsha = _blob_sha(_norm(name, blob))
             rsha = _blob_sha(blob)
             if old_map.get(rel) == rsha:
