@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import base64
+import time
 import json
 import os
 
@@ -210,8 +211,25 @@ def pull(snapshot_dir: str | None = None, token: str | None = None) -> dict:
 # ----------------------------------------------------------------------
 # 推送：把本地快照增量写回 state 分支
 # ----------------------------------------------------------------------
-def push(snapshot_dir: str | None = None, token: str | None = None) -> dict:
-    """返回 {"ok", "files", "total", "commit", "skipped", "error"}"""
+def _is_ref_conflict(err: Exception) -> bool:
+    """是不是「ref 已被别人推进」这类可恢复冲突（422 not a fast forward）。
+
+    只认这一类：其它 4xx（401/403/404）是配置或权限问题，重试多少次都一样，
+    在 `_api` 层就已经按「4xx 不重试」直接抛出了，这里也不该兜。
+    """
+    msg = str(err)
+    return "422" in msg and ("fast forward" in msg or "Update is not" in msg)
+
+
+def push(snapshot_dir: str | None = None, token: str | None = None,
+         _attempts: int = 3) -> dict:
+    """返回 {"ok", "files", "total", "commit", "skipped", "error"}
+
+    冲突处理：PATCH ref 时用 `force: False`（不覆盖别人），万一 state 分支
+    被另一个进程/人在本轮读取之后推进了，GitHub 会回 422。这时不能简单重发
+    —— 那样还是同一个旧 parent，永远 422。正确做法是**重新读一遍 ref**，
+    基于新 parent 重新建 tree/commit 再 PATCH 一次。
+    """
     tok = token or _token()
     if not tok:
         return {"ok": False, "files": 0, "total": 0, "commit": "",
@@ -220,10 +238,8 @@ def push(snapshot_dir: str | None = None, token: str | None = None) -> dict:
     sdir = snapshot_dir or config.SNAPSHOT_DIR
     branch = state_branch()
 
-    try:
-        repo, _owner = resolve_repo(tok)
-
-        # 收集存在的状态文件
+    # 收集存在的状态文件（每次尝试都重新读，冲突重试时要反映最新本地内容）
+    def _collect() -> list[tuple[str, bytes]]:
         files: list[tuple[str, bytes]] = []
         for name in STATE_FILES:
             full = _local_path(name, sdir)
@@ -233,80 +249,94 @@ def push(snapshot_dir: str | None = None, token: str | None = None) -> dict:
                 blob = f.read()
             if blob:
                 files.append((name, blob))
-        if not files:
-            return {"ok": False, "files": 0, "total": 0, "commit": "",
-                    "skipped": False, "error": "本地没有任何快照可推送"}
+        return files
 
-        # 取分支当前状态
-        parents: list[str] = []
-        old_map: dict[str, str] = {}
+    last_err = ""
+    for attempt in range(1, _attempts + 1):
         try:
-            ref = _api("GET", f"/repos/{repo}/git/ref/heads/{branch}", tok)
-            parents = [ref["object"]["sha"]]
-            base = _api("GET", f"/repos/{repo}/git/trees/{parents[0]}?recursive=1", tok)
-            for e in base.get("tree", []):
-                if e.get("type") == "blob":
-                    old_map[e["path"]] = e["sha"]
-        except PublishError:
-            pass                      # 分支不存在 -> 首次推送
+            repo, _owner = resolve_repo(tok)
+            files = _collect()
+            if not files:
+                return {"ok": False, "files": 0, "total": 0, "commit": "",
+                        "skipped": False, "error": "本地没有任何快照可推送"}
 
-        state = _load_local_state()
-        tree = []
-        changed = 0
-        for name, blob in files:
-            rel = STATE_MAP[name]
-            nsha = _blob_sha(_norm(name, blob))
-            rsha = _blob_sha(blob)
-            if old_map.get(rel) == rsha:
-                tree.append({"path": rel, "mode": "100644", "type": "blob", "sha": rsha})
+            # 取分支当前状态（冲突重试时这一步会拿到新 parent，从而基于最新基准重建）
+            parents: list[str] = []
+            old_map: dict[str, str] = {}
+            try:
+                ref = _api("GET", f"/repos/{repo}/git/ref/heads/{branch}", tok)
+                parents = [ref["object"]["sha"]]
+                base = _api("GET", f"/repos/{repo}/git/trees/{parents[0]}?recursive=1", tok)
+                for e in base.get("tree", []):
+                    if e.get("type") == "blob":
+                        old_map[e["path"]] = e["sha"]
+            except PublishError:
+                pass                      # 分支不存在 -> 首次推送
+
+            state = _load_local_state()
+            tree = []
+            changed = 0
+            for name, blob in files:
+                rel = STATE_MAP[name]
+                nsha = _blob_sha(_norm(name, blob))
+                rsha = _blob_sha(blob)
+                if old_map.get(rel) == rsha:
+                    tree.append({"path": rel, "mode": "100644", "type": "blob", "sha": rsha})
+                    state[name] = nsha
+                    continue
+                if old_map.get(rel) and state.get(name) == nsha:
+                    # 字节变了但实质内容没变（只有 timestamp 在动）-> 复用线上 blob
+                    tree.append({"path": rel, "mode": "100644", "type": "blob",
+                                 "sha": old_map[rel]})
+                    continue
+                b = _api("POST", f"/repos/{repo}/git/blobs", tok,
+                         {"content": base64.b64encode(blob).decode("ascii"),
+                          "encoding": "base64"})
+                tree.append({"path": rel, "mode": "100644", "type": "blob", "sha": b["sha"]})
                 state[name] = nsha
-                continue
-            if old_map.get(rel) and state.get(name) == nsha:
-                # 字节变了但实质内容没变（只有 timestamp 在动）-> 复用线上 blob
-                tree.append({"path": rel, "mode": "100644", "type": "blob",
-                             "sha": old_map[rel]})
-                continue
-            b = _api("POST", f"/repos/{repo}/git/blobs", tok,
-                     {"content": base64.b64encode(blob).decode("ascii"),
-                      "encoding": "base64"})
-            tree.append({"path": rel, "mode": "100644", "type": "blob", "sha": b["sha"]})
-            state[name] = nsha
-            changed += 1
+                changed += 1
 
-        if parents and changed == 0 and len(tree) == len(old_map):
+            if parents and changed == 0 and len(tree) == len(old_map):
+                _save_local_state(state)
+                return {"ok": True, "files": 0, "total": len(tree), "commit": "",
+                        "skipped": True, "error": ""}
+
+            # 有 parent 时用 base_tree 增量叠加，没有就是全新树
+            tree_body: dict = {"tree": tree}
+            if parents:
+                tree_body["base_tree"] = parents[0]
+            t = _api("POST", f"/repos/{repo}/git/trees", tok, tree_body)
+
+            msg = os.getenv("HN_STATE_COMMIT_MSG") or "更新监控状态"
+            commit = _api("POST", f"/repos/{repo}/git/commits", tok, {
+                "message": msg,
+                "tree": t["sha"],
+                "parents": parents,
+            })
+
+            if parents:
+                _api("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", tok,
+                     {"sha": commit["sha"], "force": False})
+            else:
+                _api("POST", f"/repos/{repo}/git/refs", tok,
+                     {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+
             _save_local_state(state)
-            return {"ok": True, "files": 0, "total": len(tree), "commit": "",
-                    "skipped": True, "error": ""}
-
-        # 有 parent 时用 base_tree 增量叠加，没有就是全新树
-        tree_body: dict = {"tree": tree}
-        if parents:
-            tree_body["base_tree"] = parents[0]
-        t = _api("POST", f"/repos/{repo}/git/trees", tok, tree_body)
-
-        msg = os.getenv("HN_STATE_COMMIT_MSG") or "更新监控状态"
-        commit = _api("POST", f"/repos/{repo}/git/commits", tok, {
-            "message": msg,
-            "tree": t["sha"],
-            "parents": parents,
-        })
-
-        if parents:
-            _api("PATCH", f"/repos/{repo}/git/refs/heads/{branch}", tok,
-                 {"sha": commit["sha"], "force": False})
-        else:
-            _api("POST", f"/repos/{repo}/git/refs", tok,
-                 {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
-
-        _save_local_state(state)
-        return {"ok": True, "files": changed, "total": len(tree),
-                "commit": commit["sha"][:10], "skipped": False, "error": ""}
-    except PublishError as e:
-        return {"ok": False, "files": 0, "total": 0, "commit": "",
-                "skipped": False, "error": str(e)}
-    except Exception as e:                                # noqa: BLE001
-        return {"ok": False, "files": 0, "total": 0, "commit": "",
-                "skipped": False, "error": f"{type(e).__name__}: {e}"}
+            return {"ok": True, "files": changed, "total": len(tree),
+                    "commit": commit["sha"][:10], "skipped": False, "error": ""}
+        except PublishError as e:
+            if _is_ref_conflict(e) and attempt < _attempts:
+                print(f"[state] 回写冲突（ref 已被推进），重新读取基准后重试 "
+                      f"{attempt}/{_attempts - 1}：{e}")
+                time.sleep(2 * attempt)   # 轻微退避，减少再次撞车
+                continue
+            last_err = str(e)
+            break
+        except Exception as e:                                # noqa: BLE001
+            last_err = f"{type(e).__name__}: {e}"
+            break
+    return {"ok": False, "files": 0, "total": 0, "commit": "",
+            "skipped": False, "error": last_err or "未知原因"}
 
 
 if __name__ == "__main__":

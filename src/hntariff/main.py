@@ -38,8 +38,26 @@ from . import (  # noqa: E402
     state_store,
 )
 
-# 防误报护栏：本轮总条数低于上轮该比例，判定「抓取不全」而非「真的下架了一片」
+# 防误报护栏 1：本轮总条数低于上轮该比例，判定「抓取不全」而非「真的下架了一片」
 ABNORMAL_DROP_RATIO = 0.85
+
+# 防误报护栏 2：**按分类**看。只看总量会漏掉小分类整体失败 ——
+# 「政企资费/套餐」只有 39 条，整类返回空页时总量仍有 1498/1537 = 97.5%，
+# 总量护栏完全不触发，这 39 条就被当成「真下架」，还会把残缺数据写进基线。
+# 所以每个分类单独设下限：低于上轮该分类的 50% 即判该分类抓取失败。
+# 条数很少的分类（< ABNORMAL_CELL_MIN）不参与，避免 1~2 条的波动就报警。
+ABNORMAL_CELL_RATIO = 0.5
+ABNORMAL_CELL_MIN = 20
+
+# `--once` 的退出码：Actions 靠它判断这一轮是否成功
+EXIT_CODE = {
+    "state_error": 3,
+    "fetch_error": 4,
+    "abnormal_drop": 5,
+    "recheck_error": 5,
+    "notify_error": 6,
+    "notify_skipped": 6,
+}
 
 
 def _state_sync_enabled() -> bool:
@@ -122,7 +140,12 @@ def _build_and_publish(**kwargs) -> None:
         print(f"[publish] 发布异常：{type(e).__name__}: {e}")
 
 
-def _is_abnormal_drop(baseline: dict | None, new_items: list) -> tuple[bool, str]:
+def _is_abnormal_drop(baseline: dict | None, new_items: list,
+                      new_cells: dict | None = None) -> tuple[bool, str]:
+    """判断本轮抓取是否「明显不全」，返回 (是否异常, 原因)。
+
+    两道都看：总量（大范围限流）+ 每个分类（小分类整体静默失败）。
+    """
     if not baseline:
         return False, ""
     old_n = len(baseline.get("items") or [])
@@ -133,7 +156,35 @@ def _is_abnormal_drop(baseline: dict | None, new_items: list) -> tuple[bool, str
         pct = new_n / old_n * 100
         return True, (f"本轮抓到 {new_n} 条，仅为上轮 {old_n} 条的 {pct:.0f}%"
                       f"（阈值 {ABNORMAL_DROP_RATIO:.0%}），疑似源站限流降级")
+
+    # 分类级：每个分类单独比。只要有一个够大的分类掉过一半，就说明那一类抓空了，
+    # 不能把它的条目当成「下架」上报（小分类尤其容易被总量护栏漏掉）。
+    old_cells = baseline.get("cells") or {}
+    if new_cells is None:
+        return False, ""
+    for key, old_c in sorted(old_cells.items()):
+        try:
+            old_c = int(old_c)
+        except (TypeError, ValueError):
+            continue
+        if old_c < ABNORMAL_CELL_MIN:
+            continue
+        try:
+            new_c = int(new_cells.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            new_c = 0
+        if new_c < old_c * ABNORMAL_CELL_RATIO:
+            label = _cell_label(key)
+            pct = new_c / old_c * 100
+            return True, (f"分类「{label}」本轮只抓到 {new_c} 条，仅为上轮 {old_c} 条的 "
+                          f"{pct:.0f}%（阈值 {ABNORMAL_CELL_RATIO:.0%}），该分类疑似抓取失败")
     return False, ""
+
+
+def _cell_label(key: str) -> str:
+    """把 cells 的 '1,2' 键翻译成「个人资费/加装包」，只用于报错文案。"""
+    t1, _, t2 = str(key).partition(",")
+    return f"{fetcher.TYPE1_CN.get(t1, t1)}/{fetcher.TYPE2_CN.get(t2, t2)}"
 
 
 def run_once(send_mail: bool = True, init: bool = False) -> dict:
@@ -198,7 +249,7 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
         return {"status": "baseline", "total": len(items)}
 
     # ---------- 情况 C：条数骤减，疑似降级 ----------
-    abnormal, why = _is_abnormal_drop(baseline, items)
+    abnormal, why = _is_abnormal_drop(baseline, items, data.get("cells"))
     if abnormal:
         print(f"[护栏] {why}；跳过比对，不覆盖基线")
         snapshot.record_run(False, len(items), [why], "条数异常骤减，跳过比对")
@@ -221,36 +272,94 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
     if d["removed"]:
         print(f"[复核] 出现 {len(d['removed'])} 条疑似下架，再抓一轮确认…")
         again = fetcher.fetch_all(verbose=False)
-        if again.get("ok"):
-            still = {diff.normalize(i.get("name")) for i in again.get("items") or []}
-            real = [it for it in d["removed"]
-                    if diff.normalize(it.get("name")) not in still]
-            flaky = len(d["removed"]) - len(real)
-            if flaky:
-                print(f"[复核] {flaky} 条在第二轮又出现（限流抖动），不算下架")
-                # 以复核结果作为本轮数据重新比对，保证基线、报告、站点三者一致
-                data["items"] = again.get("items") or items
-                items = data["items"]
-                d = diff.diff_items(baseline.get("items") or [], items)
-                print(f"[复核] 以复核结果为准：{diff.summarize(d)}")
-            else:
-                print(f"[复核] {len(real)} 条下架已二次确认属实")
+        again_items = again.get("items") or []
+        # 复核这一轮同样要过两道校验，任何一道不过就不采信：
+        #   1) 抓取本身成功且条数不异常骤减（护栏）
+        #   2) 复核结果不能比首轮**更不完整** —— 源站按 IP+UA 限流，
+        #      复核这轮可能恰好被限，抓到的东西比首轮还少。此时若直接采信，
+        #      就会把「复核时被限流」当成「一批真下架」，把残缺数据写进基线，
+        #      下一轮这些条目又全部以「新增」再报一次。
+        again_bad, again_why = _is_abnormal_drop(baseline, again_items,
+                                                 again.get("cells"))
+        if not again.get("ok"):
+            why2 = "复核抓取失败"
+        elif again_bad:
+            why2 = f"复核结果条数异常（{again_why}）"
+        elif len(again_items) < len(items):
+            why2 = (f"复核只抓到 {len(again_items)} 条，少于首轮的 {len(items)} 条，"
+                    "说明这一轮被限流，不能作为「下架」依据")
         else:
-            print("[复核] 复核抓取失败，本轮不下「下架」结论，仅保留其他变更")
-            d["removed"] = []
+            why2 = ""
+        if why2:
+            # 不下「下架」结论，也**不动基线**：宁可少发一封，也不误报一批下架、
+            # 更不把残缺数据变成新基准。下一轮会重新抓、重新比。
+            note = f"{why2}；本轮跳过比对，基线未推进"
+            print(f"[复核] {why2}，本轮不下「下架」结论")
+            print(f"[异常] {note}")
+            snapshot.record_run(False, len(items), [note], "下架复核未通过，跳过本轮")
+            if send_mail:
+                try:
+                    notifier.send_error_alert(
+                        f"本轮检测到下架，但二次复核未能确认，已跳过比对以免误报。\n{note}",
+                        detail=note)
+                except Exception as e:                    # noqa: BLE001
+                    print(f"[notify] 异常告警发送失败：{e}")
+            _build_and_publish(data=baseline, last_run=snapshot.last_run())
+            return {"status": "recheck_error", "reason": note, "total": len(items)}
+
+        still = {diff.normalize(i.get("name")) for i in again_items}
+        real = [it for it in d["removed"]
+                if diff.normalize(it.get("name")) not in still]
+        flaky = len(d["removed"]) - len(real)
+        if flaky:
+            print(f"[复核] {flaky} 条在第二轮又出现（限流抖动），不算下架")
+            # 以复核结果作为本轮数据重新比对，保证基线、报告、站点三者一致
+            data["items"] = again_items or items
+            items = data["items"]
+            d = diff.diff_items(baseline.get("items") or [], items)
+            print(f"[复核] 以复核结果为准：{diff.summarize(d)}")
+        else:
+            print(f"[复核] {len(real)} 条下架已二次确认属实")
 
     report = diff.build_report(d, data["timestamp"], errors)
-    snapshot.save_baseline(data)
-    snapshot.record_run(True, len(items), [], diff.summarize(d))
 
+    # ---------- 情况 D1：有实质变化 ----------
+    # 顺序很关键：**先发信、成功了才落基线**。
+    # 反过来（先落基线再发信）一旦发信失败，基线已经含了新值，
+    # 下一轮比出来的就是「无变化」，这次变更就永久丢了 —— 收件人永远收不到，
+    # 而页面上却留着一条变更记录，属于最难发现的静默丢失。
     if diff.has_substantive_change(d):
+        if send_mail and not notifier.smtp_configured():
+            # 缺配置就别推进基线：宁可下一轮重试，也不能把通知吞掉
+            miss = notifier._missing_fields()
+            note = f"变更通知未发送（缺 {miss}），基线未推进，下轮重试"
+            print(f"[notify] {note}")
+            snapshot.record_run(False, len(items), [note], note)
+            _build_and_publish(data=baseline, last_run=snapshot.last_run())
+            return {"status": "notify_skipped", "reason": note,
+                    "added": len(report["added"]), "removed": len(report["removed"]),
+                    "modified": len(report["modified"]), "total": len(items)}
+
         if send_mail:
             try:
                 ok = notifier.send_change_email(report)
-                print(f"[notify] 变更邮件{'已发送' if ok else '未发送（SMTP 未配置或失败）'}")
-            except Exception as e:
-                print(f"[notify] 变更邮件发送失败：{e}")
+            except Exception as e:                        # noqa: BLE001
+                ok = False
+                print(f"[notify] 变更邮件发送异常：{type(e).__name__}: {e}")
+            if not ok:
+                note = "变更通知发送失败，基线未推进，下轮重试"
+                print(f"[notify] {note}")
+                snapshot.record_run(False, len(items), [note], note)
+                _build_and_publish(data=baseline, last_run=snapshot.last_run())
+                return {"status": "notify_error", "reason": note,
+                        "added": len(report["added"]), "removed": len(report["removed"]),
+                        "modified": len(report["modified"]), "total": len(items)}
+            print("[notify] 变更邮件已发送")
+
+        # 发信成功（或本轮明确不发信）才推进基线：从此这版资费成为新基准
+        snapshot.save_baseline(data)
         snapshot.append_history(report)
+        snapshot.record_run(True, len(items), [], diff.summarize(d))
         _build_and_publish(data=data, last_run=snapshot.last_run(), report=report)
         return {
             "status": "changed",
@@ -259,6 +368,10 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
             "modified": len(report["modified"]),
             "total": len(items),
         }
+
+    # ---------- 情况 D2：无实质变化 ----------
+    snapshot.save_baseline(data)
+    snapshot.record_run(True, len(items), [], diff.summarize(d))
 
     # 无实质变化
     print("[比对] 无实质变化，不发送邮件。")
@@ -292,13 +405,21 @@ def main():
         return 0 if ok else 1
 
     if "--build" in args:
+        # 纯重建站点数据、不发信，所以这里**不需要** SMTP 守卫，
+        # 也不该加 —— 它正是「没配 SMTP 时唯一还能用的子命令」。
         build_site.build()
         print("站点数据已重建。")
         return 0
 
     if "--init" in args:
-        run_once(send_mail=True, init=True)
-        return 0
+        # 建基线不需要发信，所以缺配置也照常建；但必须说清楚
+        # 「这次发的基线通知会失败」，不能让用户以为邮件已经发出去了。
+        if not notifier.smtp_configured():
+            print(f"\n[!] SMTP 未配置（缺 {notifier._missing_fields()}）：基线会建好，"
+                  "但基线通知邮件不会发出。")
+            print("    配好后用 ./run.sh test 验证发信。")
+        r = run_once(send_mail=True, init=True)
+        return 0 if r.get("status") != "state_error" else 3
 
     if "--once" in args:
         # Actions 里 `--once` 的退出码就是这一轮的成败信号。
@@ -315,11 +436,25 @@ def main():
             return 2
         r = run_once(send_mail=True)
         print(f"\n本轮结果：{r}")
-        if r.get("status") == "state_error":
-            return 3
-        return 0
+        # 退出码就是 Actions 的成败信号，必须让「没干成事」的轮次变红：
+        #   0 正常（建立了基线 / 有变更且已通知 / 无变化）
+        #   2 SMTP 未配置（上面已拦）
+        #   3 快照同步失败
+        #   4 抓取失败（发过告警邮件，但 job 也要红，否则连续失败一直绿灯）
+        #   5 数据疑似不全（总量/分类骤减、下架复核未通过）—— 本轮没比对成事
+        #   6 变更通知没发出去（发送失败或缺配置）—— 变更还压在基线里等下一轮重试
+        code = EXIT_CODE.get(r.get("status") or "", 0)
+        if code:
+            print(f"[!] 本轮未成功完成（{r.get('status')}），退出码 {code}")
+        return code
 
     if "--loop" in args:
+        # 常驻模式没有收件人就等于没在监控：每轮只会打印一行「未发送」，
+        # 人一走开就再也不会知道资费变没变。所以入口直接拒绝启动。
+        if not notifier.smtp_configured():
+            print(f"\n[!] SMTP 未配置（缺 {notifier._missing_fields()}），拒绝启动常驻监控。")
+            print("    没有收件人就等于没在监控。请先配置，或用 ./run.sh build 只重建站点。")
+            return 2
         print(f"\n进入常驻监控，每 {config.CHECK_INTERVAL_HOURS:g} 小时检查一次 (Ctrl+C 退出)")
         # 注意：常驻模式必须传 init=False。run_once 在基线为空时会自动建基线，
         # 若每轮首轮都强制 init=True，重启进程就会重建基线、丢掉对比基准并多发一封邮件。

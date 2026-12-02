@@ -94,7 +94,7 @@ DEFAULTS = {
     # 分类之间请求间隔（秒）。源站有按 IP+UA 的限流，间隔太小会拿到残缺数据。
     "fetch_interval_sec": 3.0,
     # 单个请求超时（秒）与重试次数
-    "http_timeout": 60,
+    "http_timeout": 30,
     "http_retries": 4,
 
     # ============ 检查频率 ============

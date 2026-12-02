@@ -26,6 +26,25 @@ RETRY_TIMES = int(os.getenv("HN_PUBLISH_RETRIES", "3"))
 RETRY_BACKOFF = float(os.getenv("HN_PUBLISH_BACKOFF", "2"))
 # GitHub 只接受非空 blob，0 字节文件直接跳过（Pages 上也不影响）
 TEXT_EXT = (".html", ".css", ".js", ".json", ".txt", ".svg", ".md", ".webmanifest")
+# 站点必需文件：缺任何一个都要拒绝发布。
+# 为什么必须拦：发布用的是「全新 tree」（不带 base_tree），线上文件集合
+# 完全等于本地 site/ 的内容。本地少了哪个文件，那个文件就会从线上**删掉**，
+# 页面直接 404。而 build_site 半途失败时最容易出现「只写了 2 个文件」的情况。
+REQUIRED_FILES = (
+    "index.html",
+    "app.js",
+    "style.css",
+    "data/latest.json",
+    "data/current.json",
+    "data/history.json",
+)
+
+
+def _missing_required(files: list[tuple[str, bytes]]) -> list[str]:
+    have = {rel for rel, _ in files}
+    return [rel for rel in REQUIRED_FILES if rel not in have]
+
+
 SKIP_DIRS = ("__pycache__", ".git")
 
 
@@ -219,6 +238,13 @@ def publish(site_dir: str | None = None, branch: str | None = None) -> dict:
             _ensure_nonempty(repo, branch, token)
 
         files = _collect(site_dir)
+        miss = _missing_required(files)
+        if miss:
+            # 宁可这一轮不发布（页面上停留上一版正确数据），也不能把线上文件删掉
+            return {"ok": False, "url": "", "files": 0, "total": len(files),
+                    "commit": "",
+                    "error": ("站点文件不完整，拒绝发布（否则线上这些文件会被删掉）："
+                              + ", ".join(miss) + "。请先跑 ./run.sh build")}
         if not files:
             return {"ok": False, "error": "site/ 里没有可发布的文件"}
 

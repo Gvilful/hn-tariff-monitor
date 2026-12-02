@@ -19,3 +19,6 @@ site/data/current.json
 # 发布状态（本地缓存，含仓库文件 sha，无需提交）
 deploy/.publish_state.json
 deploy/.publish_state.json.tmp
+
+# 自检产出的邮件样本（运行产物，每次跑 email_selftest.py 都会重写）
+deploy/samples/

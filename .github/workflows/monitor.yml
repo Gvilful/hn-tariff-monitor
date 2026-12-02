@@ -34,7 +34,10 @@ env:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15     # 抓取实测约 30~80 秒，留足重试余量
+    # 实测一轮 3~4 分钟；最坏情况（每分类都跑满重试 + 触发下架复核）
+    # 6 分类 × (4×30s + 退避 3+6+12s) × 2 轮 ≈ 28 分钟，所以给到 35 分钟。
+    # 低于这个数会在源站整体劣化时被中途杀掉，告警邮件都来不及发。
+    timeout-minutes: 35
 
     steps:
       - uses: actions/checkout@v4

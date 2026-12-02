@@ -67,6 +67,23 @@ _MINOR_SET = set(MINOR_FIELDS)
 # 归一化用的替换表：这些写法差异不该算变化
 # 顺序有讲究：剥标签必须在去空白之前，否则 <p> a </p> 会先被压成 <p>a</p>，
 # 标签虽然还在但边界丢了，剥完容易把相邻文字粘错。
+def _safe_chr(code: int) -> str:
+    """把 HTML 数字实体转成字符；越界或不可打印就返回空串。
+
+    源站偶尔把 `'` 写成 `&#39;`、把中文写成 `&#20013;`，这属于编码噪声。
+    转不出来的（如 `&#0;`、代理区）直接丢掉，避免抛出异常或塞进怪字符。
+    """
+    if code <= 0 or code > 0x10FFFF:
+        return ""
+    if 0xD800 <= code <= 0xDFFF:              # UTF-16 代理区，单个码位不合法
+        return ""
+    try:
+        ch = chr(code)
+    except (ValueError, OverflowError):
+        return ""
+    return "" if ch in "\x00\x01" else ch
+
+
 _NORM_RULES = [
     # 源站把描述性字段改成富文本（实测「其他服务内容」从纯文本变成 <p>…</p>），
     # 这属于排版噪声，不是资费变化。先剥标签、再还原实体。
@@ -76,6 +93,15 @@ _NORM_RULES = [
     (re.compile(r"&gt;"), ">"),
     (re.compile(r"&amp;"), "&"),
     (re.compile(r"&quot;"), '"'),
+    # 数字实体要在「分号→顿号」那条规则之前还原，否则 `&#39;` 的 `;` 会被
+    # 换成「、」，变成 `&#39、` —— 一个纯排版差异被当成资费变化。
+    (re.compile(r"&#[xX]([0-9a-fA-F]+);"),
+     lambda m: _safe_chr(int(m.group(1), 16))),
+    (re.compile(r"&#(\d+);"),
+     lambda m: _safe_chr(int(m.group(1)))),
+    # 零宽字符与 BOM 是纯排版噪声（源站复制粘贴时带进来的），
+    # `\s+` 不匹配它们，必须单独剥掉，否则「39\u200b元」与「39元」会被判成变化。
+    (re.compile(r"[\u200b-\u200f\u2060\ufeff]"), ""),
     (re.compile(r"\s+"), ""),                 # 所有空白
     (re.compile(r"[，,、；;]"), "、"),          # 顿号/逗号统一
     (re.compile(r"[（(]\s*"), "("),           # 括号统一为半角

@@ -37,6 +37,7 @@ EXCLUDE_DIRS = {
 # 多段路径的排除（按段匹配覆盖不到，需要整段前缀比对）
 EXCLUDE_PREFIX_DIRS = (
     "site/data",            # 站点数据走 gh-pages 分支，不进源码
+    "deploy/samples",       # 自检产出的邮件样本，每次跑自检都会重写，属运行产物
 )
 # 推 workflow 文件需要 token 具备 workflows=write；没有时用 HN_SKIP_WORKFLOW=1
 # 跳过它，先把其余源码推上去（Actions 本身也就跑不起来，两件事互不影响）。

@@ -14,6 +14,7 @@ import os
 import re
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -30,10 +31,30 @@ def _ctx() -> ssl.SSLContext:
     return ssl.create_default_context()
 
 
-def _get(url: str) -> tuple[int, bytes]:
-    req = urllib.request.Request(url, headers={"User-Agent": "hntariff-checksite/1.0"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ctx()) as r:
-        return r.status, r.read()
+def _get(url: str, retries: int = 3) -> tuple[int, bytes]:
+    """GET 一个 URL，对**网络层抖动**重试。
+
+    为什么需要：GitHub Pages 的 CDN 边缘节点偶发 `Connection reset by peer`，
+    单次失败会把「站点好好的」误报成「地址不可用」，而这项检查的用途正是
+    出事时报警 —— 误报几次就没人信它了。所以只对网络错误重试，
+    4xx/5xx 这类真实响应不重试（那才是要报的问题）。
+    """
+    last: Exception | None = None
+    for attempt in range(1, retries + 1):
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "hntariff-checksite/1.0",
+            "Cache-Control": "no-cache",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT, context=_ctx()) as r:
+                return r.status, r.read()
+        except urllib.error.HTTPError:
+            raise                      # 服务端真的回了错，不该重试
+        except (urllib.error.URLError, ConnectionError, OSError) as e:
+            last = e
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    raise last if last else RuntimeError("unknown")
 
 
 def _urls_in_tunnel_log() -> list[str]:
