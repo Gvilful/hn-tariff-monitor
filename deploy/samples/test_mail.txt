@@ -1,13 +1,13 @@
 湖南移动资费监控 · 邮件通道测试
-时间：2026-12-01 23:29:38
+时间：2026-12-02 16:01:41
 
 【配置已就绪】收到这封邮件说明 SMTP 发信链路正常。
 
 发信账号：m***@example.test
-SMTP 服务器：127.0.0.1:35333
+SMTP 服务器：127.0.0.1:44007
 收件人：o***@example.test、o***@example.test
 站点地址：https://Gvilful.github.io/hn-tariff-monitor
-发送时间：2026-12-01 23:29:38
+发送时间：2026-12-02 16:01:41
 
 这只是测试邮件，以后仅在资费实质字段变化时才会发信。
 站点：https://Gvilful.github.io/hn-tariff-monitor

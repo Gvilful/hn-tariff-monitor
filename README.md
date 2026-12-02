@@ -209,6 +209,11 @@ state 分支
 
 每轮流程：`state_store.pull()` → 抓取比对发信 → `state_store.push()`（增量，内容没变就不产生提交）。
 
+> 增量判断对 `baseline.json` 的 `timestamp` 做了归一化（抹掉再比 sha），所以
+> 「资费没变」的轮次不会把 2MB 的基线重传一遍。副作用是 state 分支上那份
+> baseline 的 `timestamp` 会停在最后一次**内容真的变了**的时刻，而 `runs.json`
+> 是逐轮追加、每轮都会更新——比对只看 `items`，不受影响。
+
 **实测踩到的两个坑**（都已修）：
 
 | 坑 | 现象 | 原因 |
