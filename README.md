@@ -73,21 +73,30 @@ hn-tariff-monitor/
 │   ├── notifier.py      SMTP 发信：变更邮件 / 故障告警 / 测试邮件（含重试）
 │   ├── build_site.py    渲染 site/data/*.json
 │   ├── publish.py       推送到 GitHub Pages（每轮自动，失败不影响主流程）
-│   └── main.py          编排：抓取→比对→复核→通知→建站→发布
+│   ├── state_store.py   快照存进 state 分支（Actions 无状态环境靠它记住上一版）
+│   └── main.py          编排：拉状态→抓取→比对→复核→通知→建站→发布→回写状态
 ├── site/                静态前端（index.html / app.js / style.css / data/）
 ├── snapshots/           baseline.json + history.json + runs.json + versions/
+├── .github/workflows/
+│   └── monitor.yml      **GitHub Actions 定时任务**（每 6 小时，当前运行方式）
 ├── scripts/
 │   ├── email_selftest.py            假 SMTP 全流程自检（55 项断言）
 │   ├── checksite.py                 健康检查（五项核对，可 --fix）
 │   ├── verify_live_site.js          jsdom 渲染**线上**站点，确认页面真能显示
 │   ├── set_token.py                 安全写入 .env 凭据（从 stdin 读，先校验后落盘）
-│   ├── publish_github_pages.sh      一键发布到 GitHub Pages（**当前方案**）
+│   ├── set_secrets.py               把 SMTP 配置写进仓库 Secrets（libsodium 加密）
+│   ├── workflow_gate.py             把 state 同步结果翻译成 Actions 的成败与摘要
+│   ├── push_code.py                 推源码到仓库（逐文件扫凭据，命中即中止）
+│   ├── activate_actions.sh          把 deploy/actions/ 的工作流装到 .github/
+│   ├── publish_github_pages.sh      一键发布到 GitHub Pages（**站点托管方案**）
 │   ├── publish_cloudflare_pages.sh  备选：Cloudflare Pages（要绑自有域名时用）
 │   ├── publish_surge.sh             留档：surge.sh（已实测不可用）
 │   └── watch_tunnel.sh              留档：临时隧道域名守护（已停用）
 ├── deploy/              openssl_legacy.cnf / SMTP_SETUP.md / site_url.txt / samples/
+│   └── actions/         monitor.yml 副本（推 workflow 需 workflows 权限，先放这）
 ├── run.sh               init | once | loop | test | build | checksite | verify
-│                        | ghpages | publish | surge | tunnel
+│                        | ghpages | publish | surge | tunnel | keepalive
+│                        | activate-actions | pushcode
 ├── .env                 本地凭据（已 gitignore，权限 600）
 └── config.example.json  配置样例
 ```
@@ -178,11 +187,50 @@ echo "https://你的新地址" > deploy/site_url.txt
 ./run.sh checksite  # 五项核对确认没问题
 ```
 
+### A0. 当前运行方式：GitHub Actions 定时跑（不依赖本机）
+
+**为什么改成这个**：之前是手机上的常驻进程 `./run.sh loop`，但 Android 会因内存紧张把整个 proot 容器回收，进程和容器一起消失；容器里没有 crond，没人能把它拉起来。**历史上四次停更（11-30、12-01、12-02 各一次、12-02 再次）全是这个原因**，日志每次都停在上一轮末尾、没有 traceback，`who -b` 的启动时间却没变——说明是 App 容器重启而不是手机重启。
+
+GitHub Actions 的 runner 在云端，手机锁屏、App 被杀、设备重启都不影响。
+
+```
+.github/workflows/monitor.yml    每 6 小时跑一次 ./run.sh once
+```
+
+**状态怎么跨轮保留**（这是整件事的关键）：runner 每轮都是全新容器，本地 `snapshots/` 不存在。不处理的话每轮都会走「首次建立基线」分支，**永远比不出变化、永远不发邮件**。所以：
+
+```
+state 分支
+  snapshots/baseline.json        上一版资费（约 2MB）
+  snapshots/history.json         变更历史
+  snapshots/runs.json            每轮运行记录
+  deploy/.publish_state.json     发布缓存（靠它跳过未变文件）
+```
+
+每轮流程：`state_store.pull()` → 抓取比对发信 → `state_store.push()`（增量，内容没变就不产生提交）。
+
+**实测踩到的两个坑**（都已修）：
+
+| 坑 | 现象 | 原因 |
+|---|---|---|
+| Contents API 读大文件 | `baseline.json` 还原成 **0 字节**，每轮都当首次建基线 | 该接口对 >1MB 的文件**不返回 `content` 字段**，静默拿到空内容。改走 Git Data API 的 tree+blobs（上限 100MB） |
+| 发布缓存没持久化 | 每轮重传 1.8MB 的 `current.json`，省流量优化白做 | runner 里没有 `deploy/.publish_state.json`，增量判断失效。已把它纳入 state 分支 |
+
+**启用步骤**（两步，都在网页上）：
+
+1. 仓库 → Settings → Secrets and variables → Actions → New repository secret，加 5 个：
+   `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASSWORD` / `SMTP_TO`
+   （有 `scripts/set_secrets.py` 可以自动写，但要 token 带 Secrets 权限）
+2. 仓库 → Actions → 左侧「资费监控」→ Run workflow，手动跑一次确认
+
+**本地进程要不要继续跑**：不要。两边同时跑会各自抓取、各自发信，同一处变化可能收到两封邮件。如果临时想用本地跑，先停 Actions（Actions 页面右上 Disable workflow），并保证 `HN_STATE_SYNC` 开着——state 分支是两边共用的唯一真相源。
+
 ### 方案对比
 
 | 方案 | 域名是否永久 | 要账号吗 | 免费额度 | 本项目适配度 |
 |---|---|---|---|---|
-| **GitHub Pages** ← **当前正在用** | ✅ 永久 `https://gvilful.github.io/hn-tariff-monitor/` | 要（已有） | 1GB、100GB/月 | ⭐ **首选**：只需一个 token，不需要 OAuth 页面，脚本一次跑通 |
+| **GitHub Actions** ← **当前运行方式** | ✅ 不涉及域名，只负责定时抓取 | 要（已有） | public 仓库**不计量**分钟数 | ⭐ **已采用**：跑在云端，手机被回收也不影响，见 A0 |
+| **GitHub Pages** ← **站点托管** | ✅ 永久 `https://gvilful.github.io/hn-tariff-monitor/` | 要（已有） | 1GB、100GB/月 | ⭐ **首选**：只需一个 token，不需要 OAuth 页面，脚本一次跑通 |
 | **Cloudflare Pages** | ✅ 永久 `<项目>.pages.dev` | 要（免费注册） | 无限带宽、500 次部署/月 | 次选：要两个凭据，但能绑自有域名 |
 | ~~surge.sh~~ | 理论上永久 | 要 | — | ❌ **已实测不可用**，见下方说明 |
 | 临时隧道（已停用） | ❌ 重启即换域名 | 不要 | 无保证 | 仅过渡用；已不再需要 |
@@ -370,6 +418,11 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 | `GH_BRANCH` | `gh-pages` | 发布到的分支名 |
 | `HN_AUTO_PUBLISH` | `1` | 每轮抓取后自动推送到 Pages；填 `0` 关闭 |
 | `HN_PUBLISH_TIMEOUT` | `40` | 单次发布请求超时（秒） |
+| `HN_STATE_BRANCH` | `state` | 存快照的分支名（Actions 无状态环境靠它记住上一版） |
+| `HN_STATE_SYNC` | `1` | 是否在本地进程里也同步 state 分支；`0` 关闭（纯本地用） |
+| `HN_STATE_PULL` | `1` | 每轮开头是否从 state 分支拉基线；Actions 里设 `0` 避免重复拉 |
+| `HN_STATE_TOKEN` | 空 | 读写 state 分支的 token；Actions 里用 `GITHUB_TOKEN` |
+| `HN_STATE_COMMIT_MSG` | 更新监控状态 | state 分支的提交信息 |
 | `CF_PAGES_PROJECT` | `hn-tariff-monitor` | Cloudflare Pages 项目名 |
 | `CLOUDFLARE_API_TOKEN` | 无 | Pages 发布凭据（见文末） |
 | `CLOUDFLARE_ACCOUNT_ID` | 无 | Pages 账号 ID（见文末） |
@@ -383,10 +436,12 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 |---|---|
 | `./run.sh init` | 首次初始化：抓一轮、建基线、发一封测试邮件 |
 | `./run.sh once` | 手动跑一轮（抓取 → 比对 → 有变化发信 → 建站 → 推送） |
-| `./run.sh loop` | 常驻监控，每 `HN_CHECK_INTERVAL_HOURS` 小时一轮（当前在用） |
+| `./run.sh loop` | 常驻监控，每 `HN_CHECK_INTERVAL_HOURS` 小时一轮（**已改为 Actions，一般不用**） |
 | `./run.sh test` | 只发一封测试邮件，验证 SMTP 与邮件按钮 |
 | `./run.sh build` | 只重新生成站点数据，不抓取、不发信 |
-| `./run.sh ghpages` | **发布到 GitHub Pages（当前方案）**，幂等，可重复执行 |
+| `./run.sh ghpages` | **发布到 GitHub Pages（站点托管）**，幂等，可重复执行 |
+| `./run.sh activate-actions` | 把 `deploy/actions/monitor.yml` 装到 `.github/workflows/` 并推送 |
+| `./run.sh pushcode` | 把源码推到仓库 `main`（逐文件扫凭据，命中即中止） |
 | `./run.sh checksite` | 五项核对站点与数据是否正常，退出码 0/1 |
 | `./run.sh checksite --fix` | 地址死了就自动从隧道日志恢复 |
 | `./run.sh verify` | 用 jsdom 渲染**线上**站点，断言条数/页数/JS 错误（条数对线上真值比对，不写死数字） |
@@ -563,8 +618,37 @@ GitHub Pages 已发布完成，永久地址 **https://Gvilful.github.io/hn-tarif
 | Contents | ✅ Read and write（建 blob / tree / commit / 分支全部实测通过） |
 | Metadata | ✅ Read-only（自动包含） |
 | Pages | ✅ Read and write（已授予，实测 `POST /pages/builds` 返回 **201**） |
-| Workflows | — 未授予，用不到 |
+| Workflows | ❌ **未授予 —— 需要补上**（见下） |
+| Secrets | ❌ **未授予 —— 需要补上**（见下） |
 | 越权探测 | ✅ `/user/installations` 被拒（403），确认没有账号级权限 |
+
+### 为启用 GitHub Actions，还需要补两个权限
+
+推 workflow 文件、写仓库 Secrets 都需要额外权限。**实测结论**：
+
+| 操作 | 缺权限时的表现 |
+|---|---|
+| 推 `.github/workflows/*.yml` | `POST /git/trees → 403`，响应头 `contents=write; contents=write,workflows=write`。**只要树里有这个路径就必 403**，与内容无关 |
+| 写仓库 Secrets | `GET /actions/secrets → 403`，响应头 `secrets=read` |
+
+**怎么补**（一次改完两个）：
+
+1. 打开 https://github.com/settings/personal-access-tokens
+2. 点开当前这个 token（过期时间 2027-02-27 那个）
+3. Permissions → Repository permissions，改两项：
+   - **Workflows** → `Read and write`
+   - **Secrets** → `Read and write`
+4. Update / Save
+
+**补完后执行**：
+
+```bash
+./run.sh activate-actions   # 把 deploy/actions/monitor.yml 装到 .github/workflows/
+PYTHONPATH=src python3 scripts/set_secrets.py   # 把 SMTP 配置写进仓库 Secrets
+```
+
+`deploy/actions/monitor.yml` 是同一份工作流内容，先放在不受该限制的路径下，
+等权限到位再就位——这样其余代码不必为权限问题让步。
 
 **关于 `POST /pages` 的 403 —— 这不是 Pages 权限的问题**（2026-11-29 实测确认，避免以后误判）：
 

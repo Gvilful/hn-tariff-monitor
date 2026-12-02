@@ -27,10 +27,76 @@ _CONF = os.path.join(_HERE, "deploy", "openssl_legacy.cnf")
 if os.path.isfile(_CONF):
     os.environ.setdefault("OPENSSL_CONF", _CONF)
 
-from . import build_site, config, diff, fetcher, notifier, publish, snapshot  # noqa: E402
+from . import (  # noqa: E402
+    build_site,
+    config,
+    diff,
+    fetcher,
+    notifier,
+    publish,
+    snapshot,
+    state_store,
+)
 
 # 防误报护栏：本轮总条数低于上轮该比例，判定「抓取不全」而非「真的下架了一片」
 ABNORMAL_DROP_RATIO = 0.85
+
+
+def _state_sync_enabled() -> bool:
+    """是否让快照在 state 分支与本地之间同步。
+
+    GitHub Actions 是无状态的，必须靠 state 分支记住上一版；
+    本地常驻进程也同步一份，两边才能共用同一个基线，不会各比各的。
+    没有 GH_TOKEN 时自动关闭（纯本地用法不需要它）。
+    """
+    flag = (os.getenv("HN_STATE_SYNC") or "1").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        return False
+    return bool(os.getenv("HN_STATE_TOKEN") or config.GH_TOKEN)
+
+
+def _sync_state_pull() -> tuple[bool, str]:
+    """本轮开始前把 state 分支的基线取回来，返回 (是否可用, 失败原因)。
+
+    state 分支是「上一版资费」的唯一真相源：Actions 跑完一轮、本地再跑时，
+    本地如果没有先拉，就会拿几小时前的旧基线去比，把已经报过的变化再报一次。
+    """
+    if not _state_sync_enabled():
+        return True, ""
+    # Actions 里上一 step 已经显式拉过一次，这里跳过省一次网络往返
+    if (os.getenv("HN_STATE_PULL") or "1").strip().lower() in ("0", "false", "no", "off"):
+        return True, ""
+    try:
+        r = state_store.pull()
+        if not r.get("ok"):
+            return False, str(r.get("error") or "未知原因")
+        if r.get("found"):
+            print(f"[state] 已载入上一轮快照（{r.get('files')} 个文件）")
+            if r.get("error"):
+                print(f"[state] 注意：{r.get('error')}")
+        else:
+            print("[state] 远端还没有快照，本轮将建立基线")
+        return True, ""
+    except Exception as e:                                # noqa: BLE001
+        return False, f"{type(e).__name__}: {e}"
+
+
+def _sync_state_push() -> None:
+    """本轮结束后把新快照写回 state 分支。"""
+    if not _state_sync_enabled():
+        return
+    try:
+        r = state_store.push()
+        if r.get("ok"):
+            if r.get("skipped"):
+                print("[state] 快照无变化，跳过提交")
+            else:
+                print(f"[state] 已回写快照（{r.get('files')}/{r.get('total')} 个文件，"
+                      f"commit {r.get('commit')}）")
+        else:
+            print(f"[state] 回写失败：{r.get('error')}")
+    except Exception as e:                                # noqa: BLE001
+        print(f"[state] 回写异常：{type(e).__name__}: {e}")
 
 
 def _build_and_publish(**kwargs) -> None:
@@ -41,6 +107,7 @@ def _build_and_publish(**kwargs) -> None:
     发布失败不影响本轮抓取/比对/发信结果，只记日志。
     """
     build_site.build(**kwargs)
+    _sync_state_push()
     if not config.publish_enabled():
         return
     try:
@@ -73,6 +140,20 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
     """执行一轮完整流程，返回本轮结果摘要"""
     # 每轮开头检查 .env 是否改过：换了 token / 收件人 / 频率都不用重启进程
     config.refresh_if_changed()
+    # 把上一轮的基线取回来（state 分支是唯一真相源，Actions 与本地共用）
+    state_ok, state_err = _sync_state_pull()
+    if not state_ok and snapshot.load_baseline() is None:
+        # 拉不到、本地也没有基线：这一轮没法比对。如果就这么往下跑，
+        # 会走「首次建立基线」分支并正常退出，把「一整轮没比对」伪装成成功。
+        msg = f"快照同步失败且本地无基线，本轮跳过（否则会把整轮比对静默吞掉）：{state_err}"
+        print(f"[state] {msg}")
+        snapshot.record_run(False, 0, [msg], "快照同步失败，跳过本轮")
+        if send_mail:
+            try:
+                notifier.send_error_alert(msg, detail=state_err)
+            except Exception as e:                        # noqa: BLE001
+                print(f"[notify] 异常告警发送失败：{e}")
+        return {"status": "state_error", "error": state_err}
 
     print(f"\n{'=' * 60}")
     print(f"[{fetcher._now_str()}] 开始抓取 {config.SOURCE_NAME}")

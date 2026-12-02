@@ -70,6 +70,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HN_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HN_AUTO_PUBLISH: "1"
+          # 快照已在上一step显式拉取，主跑里不再重复拉（省一次网络往返）；
+          # 回写仍由 main 内部的 _sync_state_push 完成，失败会记日志但不算失败，
+          # 末尾的「回写快照」step 再做一次兜底，两者都是幂等的。
+          HN_STATE_PULL: "0"
         run: python -u -m hntariff.main --once
 
       # 即使上一步失败也要回写：runs.json 里那条失败记录本身
