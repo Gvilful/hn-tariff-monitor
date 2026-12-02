@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import gzip
+import http.client
 import json
 import os
 import ssl
@@ -59,6 +61,10 @@ def _api(method: str, path: str, token: str, body: dict | None = None) -> dict:
     req.add_header("Authorization", "Bearer " + token)
     req.add_header("User-Agent", "hn-tariff-monitor")
     req.add_header("Accept", "application/vnd.github+json")
+    # 请求 gzip：state 分支的 baseline.json 有 2.8MB，明文一次要传 37~82 秒，
+    # 而且实测几乎每次都会在中途被截断（http.client.IncompleteRead）。
+    # 用 gzip 后同样内容只有 158KB、15 秒就能拉完，重试也更容易成功。
+    req.add_header("Accept-Encoding", "gzip")
     if data is not None:
         req.add_header("Content-Type", "application/json")
     ctx = ssl.create_default_context()
@@ -71,7 +77,10 @@ def _api(method: str, path: str, token: str, body: dict | None = None) -> dict:
     for attempt in range(1, RETRY_TIMES + 1):
         try:
             with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as r:
-                raw = r.read().decode("utf-8", "replace")
+                body = r.read()
+                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    body = gzip.decompress(body)
+                raw = body.decode("utf-8", "replace")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", "replace")[:300]
@@ -80,7 +89,8 @@ def _api(method: str, path: str, token: str, body: dict | None = None) -> dict:
                 time.sleep(RETRY_BACKOFF * attempt)
                 continue
             raise PublishError(f"{method} {path} → {e.code} {raw}") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, TimeoutError, OSError,
+                http.client.HTTPException) as e:
             reason = getattr(e, "reason", e)
             last = f"网络错误 {reason}"
             if attempt < RETRY_TIMES:

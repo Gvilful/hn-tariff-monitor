@@ -613,6 +613,7 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 | 28 | state 回写遇到 422 直接放弃 | state 分支被别的进程推进时 `PATCH` 回 422，**本轮快照丢失**，下一轮只能拿旧基线比 | 识别「not a fast forward」类冲突后**重新读 ref**、基于新 parent 重建 tree/commit 再试（最多 3 次）；4xx 里的 401/403 仍只试 1 次，不盲重试 |
 | 29 | `--init`/`--loop` 没有 SMTP 守卫 | 缺收件人时仍启动，每轮只打印一行「未发送」，**等于没在监控** | `--loop` 直接拒绝启动（返回 2）；`--init` 明确告警但仍建基线（建基线本身不需要发信）；`--build` 保持无守卫，它是没配 SMTP 时唯一还能用的子命令 |
 | 30 | publish 提交的 tree 不带 `base_tree` | 线上文件集合完全等于本地 `site/`，本地缺哪个文件线上就**删掉**哪个（`build_site` 半途失败时最容易出现） | 发布前校验 6 个必需文件，缺任何一个拒绝发布并提示先跑 `./run.sh build`，宁可停在上一版也不发残缺站点 |
+| 32 | GitHub API 取大 blob 频繁 `IncompleteRead`（基线 2.8MB） | `state_store.pull()` 读到 2.7MB 左右被截断，整轮状态拉取失败；实测 3 次里 2 次失败，`urllib` 的重试元组还没覆盖 `HTTPException` | ① `_api()` 重试补 `http.client.HTTPException`；② **请求 `Accept-Encoding: gzip` 并解压**——同样内容 2.8MB→158KB、耗时 82s→7~15s。修后连拉 3 次全成功（49s/24s/7s） |
 | 31 | `checksite` 单次请求失败即判不可用 | GitHub Pages 边缘节点偶发 `Connection reset by peer`，把好好的站点误报成「地址不可用」（实测 3 次里 1 次） | 只对网络层错误重试 3 次并退避；HTTP 4xx/5xx 是真实响应，不重试 |
 
 **队友在 `notifier.py` 里修的一个隐蔽 bug**：QQ 邮箱收到错误授权码时**先回 535 再立刻断连**，`smtplib.login()` 抛的是 `SMTPServerDisconnected`；而 `SMTPException` 继承自 `OSError`，错误分类器会把它误报成「**网络不通或被墙**」——用户填错授权码时会被误导去查网络。已改为手工走 `AUTH LOGIN` 读真实 535，并把 `SMTPServerDisconnected` 排在 `OSError` 之前判断，加了回归用例 `[6b]`。
