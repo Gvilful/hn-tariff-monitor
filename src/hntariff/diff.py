@@ -65,7 +65,17 @@ _CORE_SET = set(CORE_FIELDS)
 _MINOR_SET = set(MINOR_FIELDS)
 
 # 归一化用的替换表：这些写法差异不该算变化
+# 顺序有讲究：剥标签必须在去空白之前，否则 <p> a </p> 会先被压成 <p>a</p>，
+# 标签虽然还在但边界丢了，剥完容易把相邻文字粘错。
 _NORM_RULES = [
+    # 源站把描述性字段改成富文本（实测「其他服务内容」从纯文本变成 <p>…</p>），
+    # 这属于排版噪声，不是资费变化。先剥标签、再还原实体。
+    (re.compile(r"<[^>]{1,200}>"), ""),
+    (re.compile(r"&nbsp;", re.I), ""),
+    (re.compile(r"&lt;"), "<"),
+    (re.compile(r"&gt;"), ">"),
+    (re.compile(r"&amp;"), "&"),
+    (re.compile(r"&quot;"), '"'),
     (re.compile(r"\s+"), ""),                 # 所有空白
     (re.compile(r"[，,、；;]"), "、"),          # 顿号/逗号统一
     (re.compile(r"[（(]\s*"), "("),           # 括号统一为半角

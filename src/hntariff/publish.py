@@ -144,15 +144,32 @@ def _collect(site_dir: str) -> list[tuple[str, bytes]]:
 def resolve_repo(token: str) -> tuple[str, str]:
     """确定目标仓库，返回 (owner/repo, owner)。
 
-    `GH_REPO` 没配时用 `<token 所属用户>/hn-tariff-monitor`。
+    解析顺序（前两个都不发网络请求，优先级更高）：
+    1. `GITHUB_REPOSITORY` —— Actions 自动注入，形如 `owner/repo`
+    2. `GH_REPO` 配置
+    3. `GET /user` 拿 token 所属用户，拼 `<用户>/hn-tariff-monitor`
+
+    **为什么 1 必须排在最前**：Actions 里的 `GITHUB_TOKEN` 是 GitHub App 的
+    installation token，`GET /user` 对它返回 403（`Resource not accessible by
+    integration`），拿不到 login。如果只走第 3 条，整个工作流第一轮就会在
+    拉状态那步失败。`GITHUB_REPOSITORY` 是现成的，还能省一次网络请求。
+
     publish() 与 state_store 共用这一处，避免两边各拼一遍拼出不一致。
     """
+    env_repo = (os.getenv("GITHUB_REPOSITORY") or "").strip()
+    if env_repo and "/" in env_repo:
+        return env_repo, env_repo.split("/")[0]
+
+    if config.GH_REPO and "/" in config.GH_REPO:
+        repo = config.GH_REPO.strip()
+        return repo, repo.split("/")[0]
+
     me = _api("GET", "/user", token)
     user = (me.get("login") or "").strip()
     if not user:
         raise PublishError("无法识别 token 所属用户")
-    repo = (config.GH_REPO or f"{user}/hn-tariff-monitor").strip()
-    return repo, repo.split("/")[0]
+    repo = f"{user}/hn-tariff-monitor"
+    return repo, user
 
 
 def publish(site_dir: str | None = None, branch: str | None = None) -> dict:
