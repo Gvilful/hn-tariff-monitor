@@ -301,8 +301,22 @@ def main():
         return 0
 
     if "--once" in args:
+        # Actions 里 `--once` 的退出码就是这一轮的成败信号。
+        # SMTP 没配时 run_once 只会打印一行日志然后照常返回 None，
+        # 工作流会显示绿色「成功」，但实际上什么邮件都没发出去 ——
+        # 这正是「静默失败」，必须在入口就拦住。
+        if not notifier.smtp_configured():
+            miss = notifier._missing_fields()
+            print(f"\n[!] SMTP 未配置（缺 {miss}），本轮不发信。")
+            print("    单次运行模式不允许跳过发信：没有收件人就等于没在监控。")
+            print("    Actions 里请检查仓库 Secrets：SMTP_HOST / SMTP_PORT /")
+            print("    SMTP_USER / SMTP_PASSWORD / SMTP_TO 是否都已设置。")
+            print("    只想重建站点请用 --build。")
+            return 2
         r = run_once(send_mail=True)
         print(f"\n本轮结果：{r}")
+        if r.get("status") == "state_error":
+            return 3
         return 0
 
     if "--loop" in args:
