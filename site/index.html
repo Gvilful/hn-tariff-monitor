@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#07537f">
+<meta name="format-detection" content="telephone=no">
+<meta name="description" content="湖南移动资费监控：中国移动资费公示专区（湖南）资费一览、变更记录与抓取状态">
+<title>湖南移动资费监控</title>
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand-mark" aria-hidden="true">湘</div>
+    <div class="brand-text">
+      <div class="brand-name">湖南移动资费监控</div>
+      <div class="brand-sub">中国移动资费公示专区 · 湖南</div>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="ghost-btn" id="refreshBtn">
+        <span class="ico" aria-hidden="true">↻</span><span>刷新</span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ===== 抓取状态 ===== -->
+  <section class="status-card" id="statusCard" aria-label="抓取状态">
+    <div class="status-top">
+      <div class="status-main">
+        <div class="status-label">
+          <span class="dot unknown" id="statusDot"></span>
+          <span id="statusHead">最近抓取</span>
+        </div>
+        <div class="status-time" id="lastFetch">加载中…</div>
+        <div class="status-note" id="lastFetchNote">正在读取监控数据</div>
+      </div>
+      <div class="status-badge unknown" id="statusBadge">检测中</div>
+    </div>
+
+    <div class="status-meta">
+      <div class="meta-row">
+        <span class="meta-k">监控来源</span>
+        <span class="meta-v" id="metaSource">—</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-k">检查频率</span>
+        <span class="meta-v" id="metaInterval">—</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-k">在库资费</span>
+        <span class="meta-v" id="metaTotal">—</span>
+      </div>
+      <div class="meta-row">
+        <span class="meta-k">数据更新</span>
+        <span class="meta-v mono" id="metaUpdated">—</span>
+      </div>
+    </div>
+
+    <div class="err-box" id="runError" hidden></div>
+  </section>
+
+  <!-- ===== 数字概览 ===== -->
+  <div class="stat-grid" id="statGrid">
+    <div class="stat accent">
+      <div class="stat-num" id="stTotal">—</div>
+      <div class="stat-label">湖南在库资费总数</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num" id="stPersonal">—</div>
+      <div class="stat-label">个人资费</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num" id="stEnterprise">—</div>
+      <div class="stat-label">政企资费</div>
+    </div>
+    <div class="stat">
+      <div class="stat-num" id="stChanged">—</div>
+      <div class="stat-label">变更记录批次</div>
+    </div>
+  </div>
+
+  <nav class="nav" id="nav">
+    <a href="#section-tariff" class="on">资费一览</a>
+    <a href="#section-history">变更记录</a>
+  </nav>
+
+  <!-- ===== 一、资费一览 ===== -->
+  <section class="section" id="section-tariff">
+    <div class="sec-head">
+      <span class="sec-no">01</span>
+      <h2 class="sec-title">当前湖南移动资费一览</h2>
+      <span class="sec-sub" id="tariffSub">正在加载…</span>
+    </div>
+
+    <div class="toolbar">
+      <div class="toolbar-row">
+        <div class="search-wrap">
+          <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+               stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.6-3.6"></path></svg>
+          <input type="search" class="search" id="searchInput" placeholder="搜索资费名称、标准、说明…"
+                 autocomplete="off" enterkeyhint="search">
+          <button type="button" class="clear-btn" id="clearBtn" title="清空搜索" aria-label="清空搜索">×</button>
+        </div>
+        <select class="sel" id="sortSel" aria-label="排序方式" title="排序方式">
+          <option value="default">默认排序</option>
+          <option value="price-desc">资费从高到低</option>
+          <option value="price-asc">资费从低到高</option>
+          <option value="date-desc">上线日期最新</option>
+          <option value="date-asc">上线日期最早</option>
+          <option value="name">按名称</option>
+        </select>
+      </div>
+
+      <div class="filter-row" id="ownRow" role="group" aria-label="按归属筛选">
+        <button type="button" class="fbtn on" data-own="">全部归属<span class="n" id="nOwnAll"></span></button>
+        <button type="button" class="fbtn" data-own="个人资费">个人资费<span class="n" id="nOwnPersonal"></span></button>
+        <button type="button" class="fbtn" data-own="政企资费">政企资费<span class="n" id="nOwnEnterprise"></span></button>
+      </div>
+
+      <div class="filter-row types" id="typeRow" role="group" aria-label="按资费类型筛选">
+        <span class="filter-label">类型</span>
+        <button type="button" class="fbtn on" data-type="">全部<span class="n" id="nTypeAll"></span></button>
+        <button type="button" class="fbtn" data-type="套餐">套餐<span class="n" id="nTypePkg"></span></button>
+        <button type="button" class="fbtn" data-type="加装包">加装包<span class="n" id="nTypeAdd"></span></button>
+        <button type="button" class="fbtn" data-type="营销活动">营销活动<span class="n" id="nTypeMkt"></span></button>
+      </div>
+
+      <div class="count-line">
+        <span>共 <b id="matchCount">0</b> 条</span>
+        <span id="totalHint"></span>
+        <span class="spacer"></span>
+        <button type="button" class="reset-btn" id="resetBtn" hidden>重置筛选</button>
+      </div>
+    </div>
+
+    <div id="tariffBody">
+      <div class="loading">正在加载资费数据<span class="dots"><i></i><i></i><i></i></span></div>
+    </div>
+    <div id="tariffMore"></div>
+  </section>
+
+  <!-- ===== 二、变更记录 ===== -->
+  <section class="section" id="section-history">
+    <div class="sec-head">
+      <span class="sec-no">02</span>
+      <h2 class="sec-title">变更记录</h2>
+      <span class="sec-sub">按时间倒序 · 最新在最上</span>
+    </div>
+    <div id="historyBody">
+      <div class="loading">正在加载变更记录<span class="dots"><i></i><i></i><i></i></span></div>
+    </div>
+  </section>
+
+</div>
+
+<footer class="foot">
+  <div><b>湖南移动资费监控</b> · 数据来源：中国移动资费公示专区（湖南，province=731）</div>
+  <div>页面数据由自动监控程序定时抓取并比对，仅供参考；办理业务请以营业厅 / 10086 官方信息为准。</div>
+</footer>
+
+<button type="button" class="to-top" id="toTop" title="回到顶部" aria-label="回到顶部">↑</button>
+
+<script src="./app.js"></script>
+</body>
+</html>

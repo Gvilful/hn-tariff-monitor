@@ -1,0 +1,21 @@
+# 凭据
+.env
+.env.*
+!.env.example
+.env.bak*
+*.bak
+*.bak.*
+
+# 运行产物
+snapshots/
+__pycache__/
+*.pyc
+*.log
+
+# 本地产物 / 临时
+site/data/current.json
+.tmp/
+
+# 发布状态（本地缓存，含仓库文件 sha，无需提交）
+deploy/.publish_state.json
+deploy/.publish_state.json.tmp

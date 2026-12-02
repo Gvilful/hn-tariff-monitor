@@ -1,0 +1,17 @@
+{
+  "source_name": "中国移动资费公示专区（湖南）",
+  "source_page": "https://h.app.coc.10086.cn/cmcc-app/pc-pages/tariffZonePers.html?pageId=834148205904408576&prov=731&channelId=P00000010677",
+  "province_code": "731",
+  "province_name": "湖南",
+  "tariff_attr": "2",
+  "check_interval_hours": 6,
+  "mail_to": [
+    "your_account@qq.com"
+  ],
+  "mail_heartbeat": false,
+  "smtp_host": "smtp.qq.com",
+  "smtp_port": 465,
+  "smtp_user": "",
+  "smtp_password": "",
+  "site_url": ""
+}

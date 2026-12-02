@@ -1,0 +1,4 @@
+# 站点地址（唯一真相源）
+# 优先级：环境变量 SITE_URL > 本文件 > config.json 的 site_url
+# 改完执行：./run.sh build && ./run.sh checksite
+https://Gvilful.github.io/hn-tariff-monitor
