@@ -1251,3 +1251,128 @@ a { color: var(--blue); }
   .tcard .detail { display: block !important; }
   body { background: #fff; }
 }
+
+/* ---------- 三、集团公告 ---------- */
+.ann-tip {
+  margin: 0 0 12px;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--sub);
+  background: var(--blue-3);
+  border-left: 3px solid var(--blue);
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  padding: 9px 12px;
+}
+.ann-tip strong { color: var(--blue-800); }
+.ann-kw-hit {
+  color: var(--xiang);
+  font-weight: 700;
+}
+
+.ann-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.ann-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--txt-2);
+  cursor: pointer;
+  user-select: none;
+}
+.ann-check input { width: 15px; height: 15px; accent-color: var(--blue-800); cursor: pointer; }
+.ann-meta {
+  font-size: 12px;
+  color: var(--sub);
+  font-family: var(--mono);
+}
+
+.ann-list { display: flex; flex-direction: column; gap: 8px; }
+
+.ann-item {
+  display: flex;
+  gap: 11px;
+  align-items: flex-start;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: 11px 13px;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.ann-item:hover { border-color: #b9d8ef; box-shadow: var(--shadow); }
+
+.ann-item.hit {
+  border-left: 3px solid var(--xiang);
+  background: linear-gradient(90deg, var(--xiang-soft) 0%, var(--card) 46%);
+}
+
+.ann-date {
+  flex: none;
+  width: 84px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--sub);
+  padding-top: 1px;
+}
+.ann-main { flex: 1; min-width: 0; }
+.ann-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.55;
+  color: var(--txt);
+  text-decoration: none;
+  display: block;
+}
+.ann-title:hover { color: var(--blue); text-decoration: underline; }
+.ann-item.hit .ann-title { color: var(--blue-900); }
+
+.ann-tags { margin-top: 5px; display: flex; gap: 5px; flex-wrap: wrap; }
+.ann-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--xiang-soft);
+  color: var(--xiang);
+  letter-spacing: .3px;
+}
+.ann-tag.norm { background: var(--line-2); color: var(--sub); font-weight: 600; }
+
+.ann-empty, .ann-err {
+  background: var(--card);
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  padding: 22px 16px;
+  text-align: center;
+  color: var(--sub);
+  font-size: 13px;
+}
+.ann-err { border-style: solid; border-color: #f3cfcf; background: var(--red-soft); color: #a43434; text-align: left; }
+.ann-err b { display: block; margin-bottom: 4px; }
+
+.ann-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.ann-pager button {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 15px;
+  border-radius: 20px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--txt-2);
+  cursor: pointer;
+}
+.ann-pager button:hover:not(:disabled) { border-color: #b9d8ef; color: var(--blue-800); }
+.ann-pager button:disabled { opacity: .45; cursor: default; }
+.ann-pager .ann-pg-info { font-size: 12px; color: var(--sub); font-family: var(--mono); }

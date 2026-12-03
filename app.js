@@ -13,6 +13,7 @@
   var PAGE_SIZE = 20;        // 每页条数（分页渲染，保证 DOM 恒定，手机不卡）
   var HISTORY_LIMIT = 60;    // 变更记录最多渲染批次
   var CACHE_BUST = true;     // 监控站点：总是取最新文件
+  var ANN_PAGE_SIZE = 12;    // 公告每页条数
 
   // 字段展示顺序（契约中固定的中文键）
   var FIELD_ORDER = [
@@ -165,7 +166,13 @@
   var DATA = {
     latest: null,
     items: [],
-    history: []
+    history: [],
+    announcements: null
+  };
+
+  var ANN = {
+    page: 1,
+    onlyHit: true
   };
 
   var S = {
@@ -833,6 +840,145 @@
     });
   }
 
+
+  /* ---------------- 区段：集团公告 ---------------- */
+
+  function annItems() {
+    var a = DATA.announcements;
+    if (!a || !Array.isArray(a.items)) return [];
+    return a.items;
+  }
+
+  function annFiltered() {
+    var list = annItems();
+    if (!ANN.onlyHit) return list;
+    return list.filter(function (it) { return it && it.hit; });
+  }
+
+  function annTitleHtml(it) {
+    var t = esc(it.title || "(无标题)");
+    var url = it.url || "";
+    if (!url) return t;
+    return '<a class="ann-title" href="' + esc(url) +
+      '" target="_blank" rel="noopener noreferrer">' + t + "</a>";
+  }
+
+  function annTagsHtml(it) {
+    var kws = Array.isArray(it.kw) ? it.kw : [];
+    if (it.hit && kws.length) {
+      return '<div class="ann-tags">' + kws.map(function (k) {
+        return '<span class="ann-tag">' + esc(k) + "</span>";
+      }).join("") + "</div>";
+    }
+    return '<div class="ann-tags"><span class="ann-tag norm">常规公告</span></div>';
+  }
+
+  function renderAnnounce() {
+    var box = $("annBody");
+    var more = $("annMore");
+    var meta = $("annMeta");
+    var sub = $("annSub");
+    if (!box) return;
+
+    var a = DATA.announcements;
+
+    // 数据缺失 / 从未抓取：不白屏，明确说明
+    if (!a) {
+      box.innerHTML = '<div class="ann-empty">尚未生成公告数据（announcements.json 未就绪）。</div>';
+      if (more) more.innerHTML = "";
+      if (meta) meta.textContent = "";
+      if (sub) sub.textContent = "暂无数据";
+      return;
+    }
+
+    var all = annItems();
+    var shown = annFiltered();
+
+    if (sub) {
+      sub.textContent = all.length
+        ? (a.hit_count || 0) + " 条下架类 / 共 " + all.length + " 条"
+        : "暂无公告";
+    }
+
+    // 抓取失败：页面顶部明确告警（不静默），但已有公告照常展示
+    var errHtml = "";
+    if (a.error) {
+      errHtml = '<div class="ann-err"><b>本轮公告抓取失败</b>' +
+        esc(a.error) + (a.last_try ? '<br>上次尝试：' + esc(a.last_try) : "") +
+        (all.length ? "<br>下面仍是上一次成功抓到的公告。" : "") + "</div>";
+    }
+
+    if (meta) {
+      var bits = [];
+      if (a.fetched_at) bits.push("抓取于 " + a.fetched_at);
+      if (a.latest_date) bits.push("最新公告 " + a.latest_date);
+      meta.textContent = bits.join(" · ");
+    }
+
+    if (!shown.length) {
+      box.innerHTML = errHtml + '<div class="ann-empty">' +
+        (all.length ? "当前筛选下没有公告，取消勾选「只看下架类公告」可看全部。" :
+          "暂无公告。") + "</div>";
+      if (more) more.innerHTML = "";
+      return;
+    }
+
+    var pages = Math.ceil(shown.length / ANN_PAGE_SIZE);
+    if (ANN.page > pages) ANN.page = pages;
+    if (ANN.page < 1) ANN.page = 1;
+    var start = (ANN.page - 1) * ANN_PAGE_SIZE;
+    var slice = shown.slice(start, start + ANN_PAGE_SIZE);
+
+    var html = errHtml + '<div class="ann-list">';
+    for (var i = 0; i < slice.length; i++) {
+      var it = slice[i] || {};
+      html += '<div class="ann-item' + (it.hit ? " hit" : "") + '">' +
+        '<div class="ann-date">' + esc(it.date || "—") + "</div>" +
+        '<div class="ann-main">' + annTitleHtml(it) + annTagsHtml(it) + "</div>" +
+      "</div>";
+    }
+    html += "</div>";
+    box.innerHTML = html;
+
+    if (more) {
+      if (pages <= 1) {
+        more.innerHTML = "";
+      } else {
+        more.innerHTML = '<div class="ann-pager">' +
+          '<button type="button" data-ann="prev"' + (ANN.page <= 1 ? " disabled" : "") + ">上一页</button>" +
+          '<span class="ann-pg-info">第 ' + ANN.page + " / " + pages +
+            " 页 · 共 " + shown.length + " 条</span>" +
+          '<button type="button" data-ann="next"' + (ANN.page >= pages ? " disabled" : "") + ">下一页</button>" +
+        "</div>";
+      }
+    }
+  }
+
+  function bindAnnounce() {
+    var only = $("annOnlyHit");
+    if (only) {
+      only.addEventListener("change", function () {
+        ANN.onlyHit = !!only.checked;
+        ANN.page = 1;
+        renderAnnounce();
+      });
+    }
+    var more = $("annMore");
+    if (more) {
+      more.addEventListener("click", function (e) {
+        var b = e.target.closest ? e.target.closest("button[data-ann]") : null;
+        if (!b) return;
+        var dir = b.getAttribute("data-ann");
+        ANN.page += (dir === "next" ? 1 : -1);
+        renderAnnounce();
+        var sec = $("section-announce");
+        if (sec && sec.scrollIntoView) {
+          sec.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
+    }
+  }
+
   function bindChrome() {
     // 回到顶部
     var toTop = $("toTop");
@@ -886,6 +1032,7 @@
       // 首次：绑定 UI，占位提示已经写在 HTML 里
       bindTariff();
       bindHistory();
+      bindAnnounce();
       bindChrome();
     }
 
@@ -893,9 +1040,10 @@
     return Promise.all([
       loadJson("latest.json"),
       loadJson("current.json"),
-      loadJson("history.json")
+      loadJson("history.json"),
+      loadJson("announcements.json")
     ]).then(function (res) {
-      var latest = res[0], current = res[1], history = res[2];
+      var latest = res[0], current = res[1], history = res[2], ann = res[3];
 
       /* ---- latest ---- */
       if (latest.ok && latest.data && typeof latest.data === "object") {
@@ -917,6 +1065,10 @@
 
       /* ---- history ---- */
       DATA.history = history.ok ? normHistory(history.data) : [];
+
+      /* ---- announcements（独立失败，不影响资费主体） ---- */
+      DATA.announcements = (ann && ann.ok && ann.data && typeof ann.data === "object")
+        ? ann.data : null;
 
       /* ---- 渲染 ---- */
       renderStatus();
@@ -950,15 +1102,35 @@
         renderHistory();
       }
 
+      // 公告：单独一档，取不到就显示提示，绝不影响资费与变更记录
+      if (!ann.ok) {
+        var ab = $("annBody");
+        if (ab) {
+          ab.innerHTML = '<div class="ann-err"><b>announcements.json 读取失败</b>' +
+            esc(ann.error || "未知错误") +
+            "<br>公告模块不可用不影响资费监控与变更记录。</div>";
+        }
+        var am = $("annMore");
+        if (am) am.innerHTML = "";
+        var as = $("annSub");
+        if (as) as.textContent = "公告不可用";
+      } else {
+        renderAnnounce();
+      }
+
       // 自测/调试钩子
       window.__HN__ = {
         latest: DATA.latest,
         itemCount: DATA.items.length,
         historyCount: DATA.history.length,
+        annCount: annItems().length,
+        annHitCount: annItems().filter(function (x) { return x && x.hit; }).length,
+        annError: DATA.announcements ? (DATA.announcements.error || null) : null,
         errors: {
           latest: latest.ok ? null : latest.error,
           current: current.ok ? null : current.error,
-          history: history.ok ? null : history.error
+          history: history.ok ? null : history.error,
+          announcements: ann.ok ? null : ann.error
         }
       };
     }).catch(function (e) {

@@ -87,6 +87,7 @@
   <nav class="nav" id="nav">
     <a href="#section-tariff" class="on">资费一览</a>
     <a href="#section-history">变更记录</a>
+    <a href="#section-announce">集团公告</a>
   </nav>
 
   <!-- ===== 一、资费一览 ===== -->
@@ -154,6 +155,34 @@
     <div id="historyBody">
       <div class="loading">正在加载变更记录<span class="dots"><i></i><i></i><i></i></span></div>
     </div>
+  </section>
+
+  <!-- ===== 三、集团公告 ===== -->
+  <section class="section" id="section-announce">
+    <div class="sec-head">
+      <span class="sec-no">03</span>
+      <h2 class="sec-title">集团公告</h2>
+      <span class="sec-sub" id="annSub">正在加载…</span>
+    </div>
+
+    <p class="ann-tip">
+      资费下架通常<strong>先发公告、后改资费</strong>，这里是比资费一览更早的信号。
+      标 <span class="ann-kw-hit">下架类</span> 的条目命中了
+      下线／停售／停服等关键词。
+    </p>
+
+    <div class="ann-bar">
+      <label class="ann-check">
+        <input type="checkbox" id="annOnlyHit" checked>
+        <span>只看下架类公告</span>
+      </label>
+      <span class="ann-meta" id="annMeta"></span>
+    </div>
+
+    <div id="annBody">
+      <div class="loading">正在加载集团公告<span class="dots"><i></i><i></i><i></i></span></div>
+    </div>
+    <div id="annMore"></div>
   </section>
 
 </div>
