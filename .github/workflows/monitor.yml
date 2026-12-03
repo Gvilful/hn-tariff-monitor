@@ -118,11 +118,12 @@ jobs:
     steps:
       - name: 已有 ticker 在睡就不重复拉起
         run: |
-          # 查询失败时按「没有」处理：宁可多拉一条（ticker 内部有去重），不能断链
+          # 只认「15 分钟内创建」的 ticker：睡了几小时的旧 ticker（比如刚
+          # dispatch 完本轮的那个）不能挡住续链，否则链条断在竞态上
           ALIVE=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/runs?status=in_progress&per_page=1" \
-            | jq -r 'if (.workflow_runs | length) > 0 then "yes" else "no" end') || ALIVE=no
-          if [ "$ALIVE" = "yes" ]; then echo "已有定时链在运行，不重复拉起"; exit 0; fi
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/runs?status=in_progress&per_page=10" \
+            | jq -r 'if ([.workflow_runs[] | select((now - (.created_at | fromdateiso8601)) < 900)] | length) > 0 then "yes" else "no" end') || ALIVE=no
+          if [ "$ALIVE" = "yes" ]; then echo "已有定时链在运行（15 分钟内新建），不重复拉起"; exit 0; fi
           # 刚 push 的 workflow 注册可能滞后几十秒，重试几次
           for i in 1 2 3 4 5; do
             CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \

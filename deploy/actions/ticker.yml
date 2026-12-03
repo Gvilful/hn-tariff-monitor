@@ -62,18 +62,26 @@ jobs:
         run: |
           echo "距下一轮 ${{ steps.wait.outputs.rem }}s，本段睡 ${{ steps.wait.outputs.hop }}s"
           sleep "${{ steps.wait.outputs.hop }}"
-          # 已有别的 ticker 在睡就不重复拉起（防止链条越堆越多）；
-          # 查询失败时按「没有」处理，宁可多续一条（后面有去重），不能让链条断掉
+          # ⚠️ 必须排除自己：此刻本 ticker 自己就在 in_progress 列表里，
+          # 不排除的话永远看到「已有 ticker」而不再续链
+          # —— 2026-12-03 13:41 首跳即断链的根因（详见 README 缺陷 #33）
           ALIVE=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/runs?status=in_progress&per_page=1" \
-            | jq -r 'if (.workflow_runs | length) > 0 then "yes" else "no" end') || ALIVE=no
-          if [ "$ALIVE" = "yes" ]; then echo "已有 ticker 在睡，本段到此为止"; exit 0; fi
-          curl -sf -X POST \
-            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/dispatches" \
-            -d '{"ref":"main"}'
-          echo "已续链"
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/runs?status=in_progress&per_page=10" \
+            | jq -r --arg rid "${{ github.run_id }}" \
+              'if ([.workflow_runs[] | select((.id | tostring) != $rid)] | length) > 0 then "yes" else "no" end') || ALIVE=no
+          if [ "$ALIVE" = "yes" ]; then echo "已有其他 ticker 在睡，本段到此为止"; exit 0; fi
+          # dispatch 失败要重试并让 job 标红，不能静默断链
+          for i in 1 2 3 4 5; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/dispatches" \
+              -d '{"ref":"main"}')
+            [ "$CODE" = "204" ] && echo "已续链" && exit 0
+            echo "dispatch 返回 $CODE，10 秒后重试（$i/5）"; sleep 10
+          done
+          echo "::warning::续链失败：下一轮只能靠 cron 兜底或手动 dispatch"
+          exit 1
 
       # 到点：睡完最后一段，拉起一轮监控。dispatch 前先看一眼最近
       # 25 分钟（1500s）有没有人已经触发过（cron 兜底与链条同时到点时去重）。
