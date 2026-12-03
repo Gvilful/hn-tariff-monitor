@@ -233,6 +233,19 @@ state 分支
 
 **本地进程要不要继续跑**：不要。两边同时跑会各自抓取、各自发信，同一处变化可能收到两封邮件。如果临时想用本地跑，先停 Actions（Actions 页面右上 Disable workflow），并保证 `HN_STATE_SYNC` 开着——state 分支是两边共用的唯一真相源。
 
+#### 调度怎么保证：定时链（ticker），不押在 GitHub 的 cron 上
+
+2026-12-03 实测：`schedule: 0 1,7,13,19 * * *` 挂了 14 小时，GitHub 的调度器**一次都没触发**（runs 列表里 `event=schedule` 是 0 条，而手动 dispatch 一直可靠）。所以更新节奏不依赖它，改为自链：
+
+```
+monitor 每轮结束 ──spawn──▶ ticker 睡 3 小时 ──▶ ticker 再睡/续链 ──▶ 到点 dispatch 下一轮 monitor
+```
+
+- `ticker.yml`（定时链）：单段最多睡 3 小时（job 上限 6 小时的一半），到点先看 25 分钟内有没有人触发过（去重），没有才 dispatch monitor。
+- `monitor.yml` 末尾的 `spawn`（续链）job：无论本轮成败都拉起新 ticker；已有 ticker 在睡就不重复。
+- `schedule` cron 保留作兜底；链条断了还能手动 dispatch 或本地 `./run.sh once` 接上。
+- 公开仓库 Actions 免费，睡 3 小时不花一分钟配额。
+
 ### 方案对比
 
 | 方案 | 域名是否永久 | 要账号吗 | 免费额度 | 本项目适配度 |
