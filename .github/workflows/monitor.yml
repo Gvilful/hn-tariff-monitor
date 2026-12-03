@@ -26,6 +26,7 @@ concurrency:
 
 permissions:
   contents: write           # 推 state 分支与 gh-pages 分支都需要
+  actions: write            # 结束后拉起「定时链」ticker 用（schedule 不触发时的根治手段）
 
 env:
   PYTHONPATH: ${{ github.workspace }}/src
@@ -101,3 +102,37 @@ jobs:
             echo "- 结论：\`${{ job.status }}\`"
             echo "- 站点：https://gvilful.github.io/hn-tariff-monitor/"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # —— 链条的续接点 ——
+  # GitHub 的 schedule cron 在本仓库实测一次都不触发（runs 里
+  # event=schedule 是 0 条），所以靠「每轮结束拉起一个 ticker、ticker
+  # 睡到下一时段再 dispatch 下一轮」来自链。无论本轮成败都续：
+  # 失败了更需要让下一轮跑起来；两个触发途径同时到点由 ticker 内的
+  # 25 分钟去重兜住，不会重复发信。
+  spawn:
+    name: 续链（拉起定时链）
+    needs: [check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 已有 ticker 在睡就不重复拉起
+        run: |
+          # 查询失败时按「没有」处理：宁可多拉一条（ticker 内部有去重），不能断链
+          ALIVE=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/runs?status=in_progress&per_page=1" \
+            | jq -r 'if (.workflow_runs | length) > 0 then "yes" else "no" end') || ALIVE=no
+          if [ "$ALIVE" = "yes" ]; then echo "已有定时链在运行，不重复拉起"; exit 0; fi
+          # 刚 push 的 workflow 注册可能滞后几十秒，重试几次
+          for i in 1 2 3 4 5; do
+            CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/dispatches" \
+              -d '{"ref":"main"}')
+            [ "$CODE" = "204" ] && echo "定时链已拉起" && exit 0
+            echo "dispatch 返回 $CODE，10 秒后重试（$i/5）"; sleep 10
+          done
+          echo "::warning::定时链拉起失败：下一轮要靠 cron 兜底或手动 dispatch / 本地 ./run.sh once"
+          exit 1
+          exit 1

@@ -1,0 +1,113 @@
+name: 定时链
+
+# 为什么需要这个工作流
+# -------------------
+# GitHub 的 schedule cron 在本仓库实测不可靠：monitor.yml 在 main 上挂了
+# 0 1,7,13,19 * * *（UTC）之后，14 小时里的两个时段（北京 03 点、09 点）
+# 一次都没触发过——runs 列表里 event=schedule 的记录是 0 条，而手动
+# dispatch 全部正常。所以不能把更新押在 GitHub 的调度器上。
+#
+# 工作方式（自链）
+# ---------------
+#   monitor 每轮结束 → 拉起一个 ticker
+#   ticker 睡到下一个时段（单段最多 3 小时，超了先续一个新 ticker）
+#   到点 → dispatch 一轮 monitor → monitor 结束再拉起下一个 ticker
+# 链条任何一环断掉，cron 兜底、手动 dispatch、本地 ./run.sh once 都能接上。
+# 公开仓库 Actions 免费不计分钟数，睡 3 小时没有成本。
+
+on:
+  workflow_dispatch:
+
+# ticker 自身串行：两个 ticker 同时睡会堆出重复 dispatch，
+# 靠排队让后来的先算一次最新的剩余时间
+concurrency:
+  group: monitor-chain
+  cancel-in-progress: false
+
+permissions:
+  actions: write           # dispatch 其他 workflow 用
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 215    # 单段最多睡 3 小时（10800s ≈ 180min），留足余量
+
+    steps:
+      - name: 计算到下一轮的等待时间
+        id: wait
+        run: |
+          python3 - <<'PY'
+          import datetime, os
+          now = datetime.datetime.now(datetime.timezone.utc)
+          slots = [1, 7, 13, 19]           # UTC；等于北京 09/15/21/03 点
+          best = None
+          for h in slots:
+              t = now.replace(hour=h, minute=0, second=0, microsecond=0)
+              if t <= now:
+                  t += datetime.timedelta(days=1)
+              if best is None or t < best:
+                  best = t
+          rem = int((best - now).total_seconds())
+          hop = min(rem, 10800)            # 单次最多睡 3 小时
+          final = "yes" if rem <= 10800 else "no"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"rem={rem}\nhop={hop}\nfinal={final}\n")
+          print(f"下一轮 {best.isoformat()} | 距今 {rem}s | 本段睡 {hop}s | 到点={final}")
+          PY
+
+      # 还早：睡一段，然后续一个新 ticker 接着睡。
+      # job 上限是 6 小时，一段最多睡 3 小时，永不超过上限。
+      - name: 还早，先睡一段再续链
+        if: steps.wait.outputs.final == 'no'
+        run: |
+          echo "距下一轮 ${{ steps.wait.outputs.rem }}s，本段睡 ${{ steps.wait.outputs.hop }}s"
+          sleep "${{ steps.wait.outputs.hop }}"
+          # 已有别的 ticker 在睡就不重复拉起（防止链条越堆越多）；
+          # 查询失败时按「没有」处理，宁可多续一条（后面有去重），不能让链条断掉
+          ALIVE=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/runs?status=in_progress&per_page=1" \
+            | jq -r 'if (.workflow_runs | length) > 0 then "yes" else "no" end') || ALIVE=no
+          if [ "$ALIVE" = "yes" ]; then echo "已有 ticker 在睡，本段到此为止"; exit 0; fi
+          curl -sf -X POST \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/ticker.yml/dispatches" \
+            -d '{"ref":"main"}'
+          echo "已续链"
+
+      # 到点：睡完最后一段，拉起一轮监控。dispatch 前先看一眼最近
+      # 25 分钟（1500s）有没有人已经触发过（cron 兜底与链条同时到点时去重）。
+      - name: 到点，拉起一轮监控
+        if: steps.wait.outputs.final == 'yes'
+        run: |
+          echo "距下一轮仅 ${{ steps.wait.outputs.rem }}s，睡到点"
+          sleep "${{ steps.wait.outputs.hop }}"
+          RECENT=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/runs?event=workflow_dispatch&per_page=1" \
+            | jq -r 'if (.workflow_runs | length) > 0 and ((now - (.workflow_runs[0].created_at | fromdateiso8601)) < 1500) then "yes" else "no" end') || RECENT=no
+          if [ "$RECENT" = "yes" ]; then echo "25 分钟内已有触发，去重跳过"; exit 0; fi
+          curl -sf -X POST \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/dispatches" \
+            -d '{"ref":"main"}'
+          echo "已拉起一轮监控"
+
+      # dispatch 返回 204 只代表请求被接受；确认新运行真的出现了，
+      # 没确认到就再补一发，别让链条断在自己手里。
+      - name: 确认链条已续上
+        if: always() && steps.wait.outputs.final == 'yes'
+        run: |
+          sleep 30
+          GOT=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/runs?event=workflow_dispatch&per_page=1" \
+            | jq -r '.workflow_runs[0].created_at // empty') || GOT=""
+          echo "最新一次触发：${GOT:-（未确认到）}"
+          if [ -z "$GOT" ]; then
+            echo "::warning::未确认到新的监控运行，尝试再 dispatch 一次"
+            curl -sf -X POST \
+              -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/dispatches" \
+              -d '{"ref":"main"}'
+          fi
