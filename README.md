@@ -630,7 +630,7 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 | 32 | GitHub API 取大 blob 频繁 `IncompleteRead`（基线 2.8MB） | `state_store.pull()` 读到 2.7MB 左右被截断，整轮状态拉取失败；实测 3 次里 2 次失败，`urllib` 的重试元组还没覆盖 `HTTPException` | ① `_api()` 重试补 `http.client.HTTPException`；② **请求 `Accept-Encoding: gzip` 并解压**——同样内容 2.8MB→158KB、耗时 82s→7~15s。修后连拉 3 次全成功（49s/24s/7s） |
 | 31 | `checksite` 单次请求失败即判不可用 | GitHub Pages 边缘节点偶发 `Connection reset by peer`，把好好的站点误报成「地址不可用」（实测 3 次里 1 次） | 只对网络层错误重试 3 次并退避；HTTP 4xx/5xx 是真实响应，不重试 |
 
-| 33 | ticker 续链时「已有 ticker 在睡」的判断**没排除自己**（`.github/workflows/ticker.yml` 旧 :67-69） | 睡 3 小时醒来续链时，本 ticker 自己就在 in_progress 列表里 → 永远判「已有」→ **首跳即断链**（2026-12-03 13:41 实锤：ticker #1 日志「已有 ticker 在睡，本段到此为止」后退出，15:00 时段无人 dispatch，停更 5.5h） | 查询排除自己的 `run_id`（`jq --arg rid ${{"{{"}} github.run_id }}`）；续链 dispatch 失败改为重试 5 次并让 job 标红；`monitor.yml` spawn 的同类判断改为只认「15 分钟内新建」的 ticker（旧 ticker 不能挡续链）。两条 jq 表达式已用 fixture 实测 |
+| 33 | ticker 续链时「已有 ticker 在睡」的判断**没排除自己**（`.github/workflows/ticker.yml` 旧 :67-69） | 睡 3 小时醒来续链时，本 ticker 自己就在 in_progress 列表里 → 永远判「已有」→ **首跳即断链**（2026-12-03 13:41 实锤：ticker #1 日志「已有 ticker 在睡，本段到此为止」后退出，15:00 时段无人 dispatch，停更 5.5h） | 查询排除自己的 `run_id`（`jq --arg rid` + `${{ github.run_id }}`，fixture 实测）续链 dispatch 失败改为重试 5 次并让 job 标红；`monitor.yml` spawn 的同类判断改为只认「15 分钟内新建」的 ticker（旧 ticker 不能挡续链）。两条 jq 表达式已用 fixture 实测 |
 | 34 | `--once` 在抓到 `实质变更` 时若 `--loop` 未跑过首次基线，会拿 state 分支旧基线比对 | 不适用本仓库（state 分支常在），仅记录：本地首跑建议先 `./run.sh init` | 文档说明，未改代码 |
 
 **队友在 `notifier.py` 里修的一个隐蔽 bug**：QQ 邮箱收到错误授权码时**先回 535 再立刻断连**，`smtplib.login()` 抛的是 `SMTPServerDisconnected`；而 `SMTPException` 继承自 `OSError`，错误分类器会把它误报成「**网络不通或被墙**」——用户填错授权码时会被误导去查网络。已改为手工走 `AUTH LOGIN` 读真实 535，并把 `SMTPServerDisconnected` 排在 `OSError` 之前判断，加了回归用例 `[6b]`。
