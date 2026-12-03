@@ -1,5 +1,14 @@
 [
  {
+  "ts": "2026-12-03 23:46:14",
+  "ok": false,
+  "total": 1482,
+  "errors": [
+   "[政企资费/营销活动] <urlopen error [Errno 101] Network is unreachable>"
+  ],
+  "note": "抓取失败，跳过比对"
+ },
+ {
   "ts": "2026-12-03 22:34:28",
   "ok": false,
   "total": 0,
