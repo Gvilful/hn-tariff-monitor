@@ -3,7 +3,7 @@ name: 定时链
 # 为什么需要这个工作流
 # -------------------
 # GitHub 的 schedule cron 在本仓库实测不可靠：monitor.yml 在 main 上挂了
-# 0 1,7,13,19 * * *（UTC）之后，14 小时里的两个时段（北京 03 点、09 点）
+# 0 1,7,13,19 * * *（UTC；旧值，现为 0 1,4,7,10,13,16,19,22，每 3 小时）之后，当时 14 小时里的两个时段（北京 03 点、09 点）
 # 一次都没触发过——runs 列表里 event=schedule 的记录是 0 条，而手动
 # dispatch 全部正常。所以不能把更新押在 GitHub 的调度器上。
 #
@@ -39,7 +39,7 @@ jobs:
           python3 - <<'PY'
           import datetime, os
           now = datetime.datetime.now(datetime.timezone.utc)
-          slots = [1, 7, 13, 19]           # UTC；等于北京 09/15/21/03 点
+          slots = [1, 4, 7, 10, 13, 16, 19, 22]  # UTC；等于北京 09/12/15/18/21/00/03/06 点，每 3 小时
           best = None
           for h in slots:
               t = now.replace(hour=h, minute=0, second=0, microsecond=0)

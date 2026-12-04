@@ -14,9 +14,9 @@ name: 资费监控
 
 on:
   schedule:
-    # 每 6 小时一次。注意 GitHub 的 cron 用 UTC，高峰期可能延迟十几分钟。
-    # 01/07/13/19 UTC == 09/15/21/03 北京时间
-    - cron: "0 1,7,13,19 * * *"
+    # 每 3 小时一次。注意 GitHub 的 cron 用 UTC，高峰期可能延迟十几分钟。
+    # 01/04/07/10/13/16/19/22 UTC == 北京 09/12/15/18/21/00/03/06 点（每 3 小时）
+    - cron: "0 1,4,7,10,13,16,19,22 * * *"
   workflow_dispatch:        # 手动触发，用于验证与补跑
 
 # 同一时刻只跑一个，避免两轮同时写 state 分支互相覆盖
@@ -69,7 +69,7 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           SMTP_TO: ${{ secrets.SMTP_TO }}
           SMTP_FROM_NAME: 湖南移动资费监控
-          HN_CHECK_INTERVAL_HOURS: "6"
+          HN_CHECK_INTERVAL_HOURS: "3"
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HN_STATE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HN_AUTO_PUBLISH: "1"

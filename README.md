@@ -1,6 +1,6 @@
 # 湖南移动资费监控
 
-> **本项目监控的来源是中国移动统一资费公示专区（湖南，`province=731`）中「省级资费」的六个分类，共 1546 条在售资费；检查频率为每 6 小时一次。**
+> **本项目监控的来源是中国移动统一资费公示专区（湖南，`province=731`）中「省级资费」的六个分类，共 1546 条在售资费；检查频率为每 3 小时一次。**
 
 参照 [Evilful12/China-Mobile-6G](https://github.com/Evilful12/China-Mobile-6G) 的技术栈与字段设计改造：Python（仅依赖 `pycryptodome`）+ 静态站点，沿用其 AES-128-CBC 直连接口的方案，把监控对象从「全网 6G 资费」换成「湖南省级资费」，并补上了限流抖动下的防误报机制。
 
@@ -78,7 +78,7 @@ hn-tariff-monitor/
 ├── site/                静态前端（index.html / app.js / style.css / data/）
 ├── snapshots/           baseline.json + history.json + runs.json + versions/
 ├── .github/workflows/
-│   └── monitor.yml      **GitHub Actions 定时任务**（每 6 小时，当前运行方式）
+│   └── monitor.yml      **GitHub Actions 定时任务**（每 3 小时，当前运行方式）
 ├── scripts/
 │   ├── email_selftest.py            假 SMTP 全流程自检（55 项断言）
 │   ├── checksite.py                 健康检查（五项核对，可 --fix）
@@ -138,7 +138,7 @@ cp .env.example .env                    # 填 SMTP 凭据
 
 ./run.sh init     # 首次建基线（会发一封确认邮件）
 ./run.sh once     # 抓一次并比对
-./run.sh loop     # 常驻，每 6 小时一次
+./run.sh loop     # 常驻，每 3 小时一次
 ./run.sh test     # 只发一封测试邮件
 ./run.sh build    # 只重建站点数据
 ./run.sh checksite # 五项健康检查（可达 / 地址一致 / 数据新鲜度 / 邮件按钮 / 隧道）
@@ -197,7 +197,7 @@ echo "https://你的新地址" > deploy/site_url.txt
 GitHub Actions 的 runner 在云端，手机锁屏、App 被杀、设备重启都不影响。
 
 ```
-.github/workflows/monitor.yml    每 6 小时跑一次 ./run.sh once
+.github/workflows/monitor.yml    每 3 小时跑一次 ./run.sh once
 ```
 
 **状态怎么跨轮保留**（这是整件事的关键）：runner 每轮都是全新容器，本地 `snapshots/` 不存在。不处理的话每轮都会走「首次建立基线」分支，**永远比不出变化、永远不发邮件**。所以：
@@ -362,7 +362,7 @@ nohup ./run.sh tunnel > /tmp/tunnel-watch.log 2>&1 &
 ./run.sh checksite --fix    # 仅临时隧道场景：从隧道日志捞回最新地址
 ```
 
-五项核对：① 地址是否可达 ② 站点数据里的 `site_url` 与文件是否一致 ③ 隧道日志最新地址与配置是否一致（**当前是永久地址，这项自动跳过并显示「无需比对隧道日志」**）④ **数据新鲜度**——`latest.json` 里的抓取时间距今超过 `2 × 检查频率`（默认 12 小时）就判过期，说明监控进程很可能已经停了 ⑤ 邮件模板实际渲染出什么。退出码 0=正常、1=异常，可挂 cron。
+五项核对：① 地址是否可达 ② 站点数据里的 `site_url` 与文件是否一致 ③ 隧道日志最新地址与配置是否一致（**当前是永久地址，这项自动跳过并显示「无需比对隧道日志」**）④ **数据新鲜度**——`latest.json` 里的抓取时间距今超过 `2 × 检查频率`（默认 6 小时）就判过期，说明监控进程很可能已经停了 ⑤ 邮件模板实际渲染出什么。退出码 0=正常、1=异常，可挂 cron。
 
 > 第 ④ 项是必须的：站点托管在 GitHub Pages，**监控进程死了页面照样能打开**，只是「最近一次抓取时间」停住不动。只查「可达」的话，进程静默退出完全没人知道。看到 `⚠ 数据已 X 小时没更新` 就说明进程没了，按提示重启即可。
 
@@ -380,7 +380,7 @@ nohup ./run.sh tunnel > /tmp/tunnel-watch.log 2>&1 &
 ✓ 可达：HTTP 200，1546 条资费，抓取状态 正常，更新于 …
 ✓ 站点数据里的地址与配置文件一致
 ✓ 当前是永久地址，无需比对隧道日志
-✓ 数据新鲜：0.3 小时前更新（阈值 12 小时）
+✓ 数据新鲜：0.3 小时前更新（阈值 6 小时）
 ✓ 邮件按钮将指向：https://gvilful.github.io/hn-tariff-monitor
 ```
 
@@ -420,7 +420,7 @@ echo "https://你的新地址" > deploy/site_url.txt
 ### 改检查频率
 `.env` 里 `HN_CHECK_INTERVAL_HOURS`，支持小数：
 ```
-HN_CHECK_INTERVAL_HOURS=6      # 每 6 小时
+HN_CHECK_INTERVAL_HOURS=3      # 每 3 小时
 HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 ```
 > 不建议低于 1 小时：源站有 IP 限流，抓得太勤会更多触发残缺返回，反而增加误报风险。
@@ -542,7 +542,7 @@ HN_CHECK_INTERVAL_HOURS=0.5    # 每 30 分钟
 | **自动推送** | 每轮抓完自动提交到 `gh-pages`，`latest.json` 里的抓取时间跟着动（手工发布只会在那一刻停住）✅ |
 | **增量发布** | 资费没变的一轮只提交 `latest.json`（772 字节），实测查 GitHub API 该提交 `files` 只有 1 个 ✅ |
 | **配置热加载** | 改 `.env` 后下一轮自动重读；断言 `id(config.SMTP)` 前后不变（notifier 不会拿到旧 dict）✅ |
-| **数据新鲜度告警** | `checksite` 第 ④ 项：数据超 2 个检查周期（12 小时）即报 `⚠` 并返回码 1 —— 进程静默退出的人为盲区 ✅ |
+| **数据新鲜度告警** | `checksite` 第 ④ 项：数据超 2 个检查周期（6 小时）即报 `⚠` 并返回码 1 —— 进程静默退出的人为盲区 ✅ |
 | **token 权限收缩** | fine-grained token 只授权 1 个仓库；`GET /user/repos` 只返回 1 条、`GET /user/installations` 被拒 403 ✅ |
 | **发布失败降级** | 用失效 token 跑 `publish()` 返回 `{"ok": false, "error": "…401 Bad credentials"}`，不抛异常、不影响抓取与发信 ✅ |
 | **线上渲染（真数据）** | `./run.sh verify` 预取线上 JSON 后 jsdom 渲染：条数与线上真值一致 / 卡片 20 张 / 分页总数一致 / 状态点 `live` / **JS 错误 0**（6 项断言全 ✓，连跑 5 次稳定）✅ |

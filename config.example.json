@@ -4,7 +4,7 @@
   "province_code": "731",
   "province_name": "湖南",
   "tariff_attr": "2",
-  "check_interval_hours": 6,
+  "check_interval_hours": 3,
   "mail_to": [
     "your_account@qq.com"
   ],
