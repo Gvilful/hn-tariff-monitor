@@ -84,16 +84,20 @@ jobs:
           exit 1
 
       # 到点：睡完最后一段，拉起一轮监控。dispatch 前先看一眼最近
-      # 25 分钟（1500s）有没有人已经触发过（cron 兜底与链条同时到点时去重）。
+      # 10 分钟（600s）有没有任何事件（schedule/workflow_dispatch）的运行
+      # 已经覆盖本 slot：cron 准点时链条让路，cron 迟到时链条兜底。
+      # 注意窗口必须远小于 slot 间隔（3h），否则 slot 前不久的手动轮
+      # 会把本 slot 抑制掉（2026-12-04 实测：手动轮在 slot 前 14 分钟
+      # 触发，旧 25 分钟窗口把它算进去，13:00 的 slot 被跳过断链）。
       - name: 到点，拉起一轮监控
         if: steps.wait.outputs.final == 'yes'
         run: |
           echo "距下一轮仅 ${{ steps.wait.outputs.rem }}s，睡到点"
           sleep "${{ steps.wait.outputs.hop }}"
           RECENT=$(curl -sf -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/runs?event=workflow_dispatch&per_page=1" \
-            | jq -r 'if (.workflow_runs | length) > 0 and ((now - (.workflow_runs[0].created_at | fromdateiso8601)) < 1500) then "yes" else "no" end') || RECENT=no
-          if [ "$RECENT" = "yes" ]; then echo "25 分钟内已有触发，去重跳过"; exit 0; fi
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/monitor.yml/runs?per_page=1" \
+            | jq -r 'if (.workflow_runs | length) > 0 and ((now - (.workflow_runs[0].created_at | fromdateiso8601)) < 600) then "yes" else "no" end') || RECENT=no
+          if [ "$RECENT" = "yes" ]; then echo "10 分钟内已有任意触发，去重跳过"; exit 0; fi
           curl -sf -X POST \
             -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github+json" \

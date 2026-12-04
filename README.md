@@ -241,7 +241,7 @@ state 分支
 monitor 每轮结束 ──spawn──▶ ticker 睡 3 小时 ──▶ ticker 再睡/续链 ──▶ 到点 dispatch 下一轮 monitor
 ```
 
-- `ticker.yml`（定时链）：单段最多睡 3 小时（job 上限 6 小时的一半），到点先看 25 分钟内有没有人触发过（去重），没有才 dispatch monitor。
+- `ticker.yml`（定时链）：单段最多睡 3 小时（job 上限 6 小时的一半），到点先看 10 分钟内有没有**任何方式**（含 cron 的 schedule）触发过（去重），没有才 dispatch monitor。
 - `monitor.yml` 末尾的 `spawn`（续链）job：无论本轮成败都拉起新 ticker；已有 ticker 在睡就不重复。
 - `schedule` cron 保留作兜底；链条断了还能手动 dispatch 或本地 `./run.sh once` 接上。
 - ⚠️ 踩过的坑（2026-12-03，已修，缺陷 #33）：ticker 续链时查「是否已有 ticker 在睡」没排除自己，首跳即断链、15:00 时段无人触发。现在续链判断排除自己的 run_id，dispatch 失败重试 5 次并标红。
