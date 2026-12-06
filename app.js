@@ -13,6 +13,7 @@
   var PAGE_SIZE = 20;        // 每页条数（分页渲染，保证 DOM 恒定，手机不卡）
   var HISTORY_LIMIT = 60;    // 变更记录最多渲染批次
   var CACHE_BUST = true;     // 监控站点：总是取最新文件
+  var HIST_SHOWN = [];       // 当前渲染的变更批次（与条目上的 data-r 对应，弹窗据此取原对象）
 
   // 字段展示顺序（契约中固定的中文键）
   var FIELD_ORDER = [
@@ -577,16 +578,17 @@
     return out;
   }
 
-  function chgBlock(it, sign) {
+  function chgBlock(it, sign, ri, idx) {
     var f = (it && it.fields) || {};
     var facts = keyFacts(f);
-    return '<div class="chg-item">' +
+    return '<div class="chg-item chg-link" tabindex="0" role="button"' +
+      ' data-r="' + ri + '" data-kind="' + (sign === "-" ? "del" : "add") + '" data-i="' + idx + '">' +
       '<div class="chg-name">' + esc(it && it.name ? it.name : "（未命名）") + "</div>" +
       (facts ? '<div class="chg-facts">' + facts + "</div>" : "") +
     "</div>";
   }
 
-  function diffBlock(m) {
+  function diffBlock(m, ri, idx) {
     var name = m && m.name ? m.name : "（未命名）";
     var changed = (m && Array.isArray(m.changed)) ? m.changed : [];
     var rows = "";
@@ -616,7 +618,8 @@
       }
     }
 
-    return '<div class="diff-item">' +
+    return '<div class="diff-item chg-link" tabindex="0" role="button"' +
+      ' data-r="' + ri + '" data-kind="mod" data-i="' + idx + '">' +
       '<div class="diff-name">' + esc(name) +
         (coreN ? "" : (changed.length ? '<span class="lv-none">仅描述性变化</span>' : "")) +
       "</div>" +
@@ -624,7 +627,7 @@
     "</div>";
   }
 
-  function historyBodyHtml(rec) {
+  function historyBodyHtml(rec, ri) {
     var added = Array.isArray(rec.added) ? rec.added : [];
     var removed = Array.isArray(rec.removed) ? rec.removed : [];
     var modified = Array.isArray(rec.modified) ? rec.modified : [];
@@ -635,7 +638,7 @@
       html += '<div class="tl-sec">' +
         '<div class="tl-sec-head">新增 ' + added.length + " 条" +
           '<span class="chip add" style="margin-left:2px">新增</span><span class="ln"></span></div>' +
-        added.map(function (it) { return chgBlock(it, "+"); }).join("") +
+        added.map(function (it, j) { return chgBlock(it, "+", ri, j); }).join("") +
       "</div>";
     }
 
@@ -643,7 +646,7 @@
       html += '<div class="tl-sec">' +
         '<div class="tl-sec-head">下架 ' + removed.length + " 条" +
           '<span class="chip del" style="margin-left:2px">下架</span><span class="ln"></span></div>' +
-        removed.map(function (it) { return chgBlock(it, "-"); }).join("") +
+        removed.map(function (it, j) { return chgBlock(it, "-", ri, j); }).join("") +
       "</div>";
     }
 
@@ -651,7 +654,7 @@
       html += '<div class="tl-sec">' +
         '<div class="tl-sec-head">修改 ' + modified.length + " 条" +
           '<span class="chip mod" style="margin-left:2px">字段对比</span><span class="ln"></span></div>' +
-        modified.map(diffBlock).join("") +
+        modified.map(function (m, j) { return diffBlock(m, ri, j); }).join("") +
       "</div>";
     }
 
@@ -686,6 +689,7 @@
       return (toTs(b.ts) || 0) - (toTs(a.ts) || 0);
     });
     var shown = sorted.slice(0, HISTORY_LIMIT);
+    HIST_SHOWN = shown;   // 弹窗据此把 data-r 解析回原对象
 
     var html = '<div class="timeline">';
     for (var i = 0; i < shown.length; i++) {
@@ -712,7 +716,7 @@
           '<span class="tl-arrow" aria-hidden="true"></span>' +
         "</div>" +
         '<div class="tl-summ">' + chips + "</div>" +
-        '<div class="tl-body">' + historyBodyHtml(r) + "</div>" +
+        '<div class="tl-body">' + historyBodyHtml(r, i) + "</div>" +
       "</div>";
     }
     html += "</div>";
@@ -723,6 +727,118 @@
     }
 
     box.innerHTML = html;
+  }
+
+  /* ---------------- 变更详情弹窗 ---------------- */
+
+  var MODAL_LAST_FOCUS = null;
+
+  // 弹窗类型元数据（chips/section 标题沿用现有命名）
+  var KIND_META = {
+    add: { label: "新增", chip: "chip add", sec: "新增时字段" },
+    del: { label: "下架", chip: "chip del", sec: "下架前字段" },
+    mod: { label: "修改", chip: "chip mod", sec: "字段对比（变更前 → 变更后）" }
+  };
+
+  function findCurrentItem(name) {
+    var items = Array.isArray(DATA.items) ? DATA.items : [];   // 在售数据装载在 DATA.items
+    var want = txt(name);
+    if (!want) return null;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it && txt(it.name) === want) return it;
+    }
+    return null;
+  }
+
+  // 元信息行：只渲染数据里实际存在的键，缺失的整行不显示
+  function modalMetaRows(rec) {
+    var META = [["ts", "变更时间"], ["source", "数据来源"], ["generated_at", "生成时间"]];
+    var rows = "";
+    for (var i = 0; i < META.length; i++) {
+      var v = rec ? txt(rec[META[i][0]]) : "";
+      if (!v) continue;
+      rows += '<div class="mrow"><span class="mk">' + esc(META[i][1]) + '</span>' +
+        '<span class="mv">' + esc(v) + "</span></div>";
+    }
+    return rows;
+  }
+
+  function modalBodyHtml(rec, kind, item) {
+    var k = KIND_META[kind] || KIND_META.mod;
+    var html = "";
+
+    var meta = modalMetaRows(rec);
+    if (meta) html += '<div class="mrows">' + meta + "</div>";
+
+    // 该次变更的详细内容
+    html += '<div class="msec">' + esc(k.sec) + "</div>";
+
+    if (kind === "mod") {
+      var changed = (item && Array.isArray(item.changed)) ? item.changed : [];
+      if (changed.length) {
+        html += '<div class="diff-rows">';
+        for (var i = 0; i < changed.length; i++) {
+          var c = changed[i] || {};
+          var field = txt(c.field) || "（未知字段）";
+          var from = txt(c.from);
+          var to = txt(c.to);
+          var isMinor = txt(c.level).toLowerCase() === "minor";
+          html += '<div class="diff-row' + (isMinor ? " minor" : "") + '">' +
+            '<div class="diff-f">' + esc(field) +
+              (isMinor ? '<span class="lv-tag">描述性</span>' : "") + "</div>" +
+            '<div class="diff-v">' +
+              '<span class="old-val">' + esc(from || "（空）") + "</span>" +
+              '<span class="diff-arrow" aria-hidden="true">→</span>' +
+              '<span class="new-val">' + esc(to || "（空）") + "</span>" +
+            "</div></div>";
+        }
+        html += "</div>";
+      } else {
+        html += '<div class="tl-none">该条目标记为修改，但未记录字段级明细。</div>';
+      }
+    } else {
+      var rowsHtml = fieldRows((item && item.fields) || {});
+      html += rowsHtml ? '<div class="detail"><div class="kv">' + rowsHtml + "</div></div>"
+                       : '<div class="tl-none">该条目未携带字段数据。</div>';
+    }
+
+    // 该资费的当前内容（current.json 里找得到才展示，找不到如实说明）
+    html += '<div class="msec">当前内容</div>';
+    var cur = findCurrentItem(item && item.name);
+    if (cur && cur.fields) {
+      var curRows = fieldRows(cur.fields);
+      html += curRows ? '<div class="detail"><div class="kv">' + curRows + "</div></div>"
+                      : '<div class="tl-none">当前条目未携带字段数据。</div>';
+    } else {
+      html += '<div class="tl-none">该资费不在当前在售数据中（可能已下架或更名）。</div>';
+    }
+    return html;
+  }
+
+  function openChgModal(rec, kind, item, triggerEl) {
+    var mask = $("chgModal");
+    if (!mask) return;
+    var k = KIND_META[kind] || KIND_META.mod;
+    var name = (item && item.name) ? item.name : "（未命名）";
+    $("chgModalTitle").innerHTML =
+      '<span class="' + k.chip + '">' + esc(k.label) + "</span>" + esc(name);
+    $("chgModalBody").innerHTML = modalBodyHtml(rec, kind, item);
+    MODAL_LAST_FOCUS = triggerEl || document.activeElement;
+    mask.hidden = false;
+    document.body.classList.add("modal-open");
+    var closeBtn = $("chgModalClose");
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeChgModal() {
+    var mask = $("chgModal");
+    if (!mask || mask.hidden) return;
+    mask.hidden = true;
+    document.body.classList.remove("modal-open");
+    var back = MODAL_LAST_FOCUS;
+    MODAL_LAST_FOCUS = null;
+    if (back && back.isConnected && typeof back.focus === "function") back.focus();
   }
 
   /* ---------------- 交互绑定 ---------------- */
@@ -833,6 +949,62 @@
     });
   }
 
+  function bindModal() {
+    var mask = $("chgModal");
+    if (!mask) return;
+
+    // 点遮罩空白处关闭（点在卡片内容上不关）
+    mask.addEventListener("click", function (e) {
+      if (e.target === mask) closeChgModal();
+    });
+
+    var closeBtn = $("chgModalClose");
+    if (closeBtn) closeBtn.addEventListener("click", closeChgModal);
+
+    document.addEventListener("keydown", function (e) {
+      if (mask.hidden) return;
+      if (e.key === "Escape") { e.preventDefault(); closeChgModal(); return; }
+      if (e.key === "Tab") {
+        // 焦点圈定在弹窗内（当前只有关闭按钮可聚焦）
+        var f = mask.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
+        if (!f.length) return;
+        var first = f[0], last = f[f.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+    });
+
+    // 变更记录条目 → 弹窗。委托监听；data-r/kind/i 是渲染时写下的数组下标，
+    // 直接解析回当时那条对象，同一资费多条记录互不串扰。
+    var box = $("historyBody");
+    var openFromEl = function (el) {
+      if (!el || !box.contains(el)) return;
+      var ri = parseInt(el.getAttribute("data-r"), 10);
+      var idx = parseInt(el.getAttribute("data-i"), 10);
+      var kind = el.getAttribute("data-kind") || "mod";
+      var rec = HIST_SHOWN[ri];
+      if (!rec) return;
+      var arr = kind === "add" ? rec.added : (kind === "del" ? rec.removed : rec.modified);
+      if (!Array.isArray(arr)) return;
+      var item = arr[idx];
+      if (!item) return;
+      openChgModal(rec, kind, item, el);
+    };
+    box.addEventListener("click", function (e) {
+      var el = e.target.closest ? e.target.closest(".chg-link") : null;
+      if (!el) return;
+      e.preventDefault();
+      openFromEl(el);
+    });
+    box.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      var el = e.target.closest ? e.target.closest(".chg-link") : null;
+      if (!el) return;
+      e.preventDefault();
+      openFromEl(el);
+    });
+  }
+
   function bindChrome() {
     // 回到顶部
     var toTop = $("toTop");
@@ -886,6 +1058,7 @@
       // 首次：绑定 UI，占位提示已经写在 HTML 里
       bindTariff();
       bindHistory();
+      bindModal();
       bindChrome();
     }
 

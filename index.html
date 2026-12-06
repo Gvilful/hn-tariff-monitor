@@ -165,6 +165,17 @@
 
 <button type="button" class="to-top" id="toTop" title="回到顶部" aria-label="回到顶部">↑</button>
 
+<!-- 变更详情弹窗（就地展示，无页面跳转） -->
+<div class="modal-mask" id="chgModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="chgModalTitle">
+    <div class="modal-head">
+      <div class="modal-title" id="chgModalTitle"></div>
+      <button type="button" class="modal-close" id="chgModalClose" aria-label="关闭弹窗">✕</button>
+    </div>
+    <div class="modal-body" id="chgModalBody"></div>
+  </div>
+</div>
+
 <script src="./app.js"></script>
 </body>
 </html>
