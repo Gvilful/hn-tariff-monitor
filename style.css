@@ -1358,5 +1358,5 @@ body.modal-open { overflow: hidden; }
   font-weight: 700;
   color: var(--blue-800);
 }
-.modal-body .detail { margin: 0; }
+.modal-body .detail { display: block; margin: 0; padding: 0; }
 .modal-body .tl-none { margin-top: 2px; }
