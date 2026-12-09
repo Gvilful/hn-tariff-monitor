@@ -442,7 +442,13 @@
       var tc = type === "加装包" ? " t-jz" : (type === "营销活动" ? " t-yx" : "");
       tags += '<span class="tag' + tc + '">' + esc(type) + "</span>";
     }
-    if (price) tags += '<span class="tag price">' + esc(price) + "</span>";
+
+    // 价格独立成右侧大字（呈现层：价格是卡片第一视觉；数字大、单位小字）
+    var priceHtml = "";
+    if (price) {
+      var pm = price.match(/^(\d+(?:\.\d+)?)([\s\S]*)$/);
+      priceHtml = pm ? (esc(pm[1]) + "<small>" + esc(pm[2]) + "</small>") : esc(price);
+    }
 
     var facts = "";
     for (var i = 0; i < FACT_KEYS.length; i++) {
@@ -461,6 +467,7 @@
           (tags ? '<div class="tags">' + tags + "</div>" : "") +
           (facts ? '<div class="facts">' + facts + "</div>" : "") +
         "</div>" +
+        (priceHtml ? '<div class="tc-side"><div class="tc-price">' + priceHtml + "</div></div>" : "") +
         '<span class="tc-toggle" aria-hidden="true">▼</span>' +
       "</div>" +
       '<div class="detail"><div class="kv">' + fieldRows(f) + "</div></div>" +
