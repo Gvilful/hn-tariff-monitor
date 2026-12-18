@@ -1,5 +1,14 @@
 [
  {
+  "ts": "2026-12-19 01:59:05",
+  "ok": false,
+  "total": 1505,
+  "errors": [
+   "[政企资费/套餐] <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired (_ssl.c:1011)>"
+  ],
+  "note": "抓取失败，跳过比对"
+ },
+ {
   "ts": "2026-12-19 00:02:21",
   "ok": true,
   "total": 1544,
