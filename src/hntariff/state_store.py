@@ -47,10 +47,11 @@ STATE_MAP = {
     "baseline.json": "snapshots/baseline.json",
     "history.json": "snapshots/history.json",
     "runs.json": "snapshots/runs.json",
+    "alert_state.json": "snapshots/alert_state.json",
     "publish_state.json": "deploy/.publish_state.json",
 }
-# 快照目录被 HN_SNAPSHOT_DIR 覆盖时，前三份跟着走；publish_state 固定在 deploy/
-SNAPSHOT_KEYS = ("baseline.json", "history.json", "runs.json")
+# 快照目录被 HN_SNAPSHOT_DIR 覆盖时，快照文件跟着走；publish_state 固定在 deploy/
+SNAPSHOT_KEYS = ("baseline.json", "history.json", "runs.json", "alert_state.json")
 STATE_FILES = tuple(STATE_MAP)
 
 # 比对用的归一化字段：这些字段每轮必变但不影响「数据是否真的变了」

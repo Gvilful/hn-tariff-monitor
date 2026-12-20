@@ -29,7 +29,7 @@ import os
 import smtplib
 import ssl
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.header import Header
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -127,7 +127,9 @@ def _tag(fields: dict) -> str:
 
 
 def _now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    # GitHub Actions runner 的系统时区是 UTC；邮件时间统一用北京时间，
+    # 否则主题里的 01:02 实际是北京 09:02，会被误读成凌晨故障。
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _subject_ts(ts: str) -> str:
@@ -135,7 +137,7 @@ def _subject_ts(ts: str) -> str:
     ts = (ts or "").strip()
     if len(ts) >= 16 and ts[4] in "-/" and ts[10] in " T":
         return ts[:16].replace("T", " ")
-    return ts or datetime.now().strftime("%Y-%m-%d %H:%M")
+    return ts or _now_str()[:16]
 
 
 def _as_bool(v):

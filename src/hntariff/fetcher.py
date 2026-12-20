@@ -18,11 +18,14 @@
 from __future__ import annotations
 
 import json
+import http.client
 import os
 import random
+import socket
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -90,6 +93,8 @@ TYPE1_CN = {"1": "个人资费", "2": "政企资费"}
 TYPE2_CN = {"1": "套餐", "2": "加装包", "3": "营销活动"}
 
 _ua_idx = 0
+_ip_idx = 0
+_ip_bad_until: dict[str, float] = {}
 
 
 class FetchError(Exception):
@@ -180,7 +185,45 @@ def decrypt_body(hexstr: str) -> str:
     return _pkcs7_unpad(cipher.decrypt(raw)).decode("utf-8")
 
 
-def _build_opener():
+def _has_proxy() -> bool:
+    """环境里配置了 HTTP(S) 代理时，不能绕过代理解析到的源站 IP。"""
+    proxies = urllib.request.getproxies()
+    return bool(proxies.get("https") or proxies.get("http"))
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """连接指定 CDN 节点，但 SNI 与证书主机名仍使用源站域名。"""
+
+    def __init__(self, host, *args, _connect_ip=None, **kwargs):
+        self._connect_ip = _connect_ip
+        super().__init__(host, *args, **kwargs)
+        if _connect_ip:
+            # HTTPConnection.__init__ 会把 _create_connection 设成实例属性，
+            # 必须在 super().__init__ 之后再覆盖。
+            self._create_connection = self._connect_to_ip
+
+    def _connect_to_ip(self, address, timeout, source_address):
+        return socket.create_connection(
+            (self._connect_ip, address[1]), timeout, source_address)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    """urllib handler：按指定 IP 建连，同时保留正常 TLS 证书校验。"""
+
+    def __init__(self, context, ip):
+        super().__init__(context=context)
+        self._ip = ip
+
+    def https_open(self, req):
+        ip = self._ip
+
+        def _factory(host, **kwargs):
+            return _PinnedHTTPSConnection(host, _connect_ip=ip, **kwargs)
+
+        return self.do_open(_factory, req, context=self._context)
+
+
+def _build_opener(ip: str | None = None):
     """源站 TLS 需要 legacy renegotiation，新版 OpenSSL 默认拒绝。
     这里同时用 OP_LEGACY_SERVER_CONNECT 与 OPENSSL_CONF 兜底。"""
     _ensure_legacy_ssl_conf()
@@ -194,7 +237,61 @@ def _build_opener():
         ctx.options |= 0x40000  # SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION
     except Exception:
         pass
+    if ip and not _has_proxy():
+        return urllib.request.build_opener(_PinnedHTTPSHandler(ctx, ip))
     return urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx))
+
+
+def _resolve_api_ips() -> list[str]:
+    """解析源站全部地址。失败时返回空列表，由 urllib 自己再解析。"""
+    host = urllib.parse.urlparse(config.API_URL).hostname
+    if not host:
+        return []
+    try:
+        infos = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except Exception as e:
+        print(f"  [fetch] 源站 DNS 解析失败：{e}")
+        return []
+    out: list[str] = []
+    # IPv4 优先：本机和 GitHub runner 的 IPv6 出口并不总是可用。
+    for family in (socket.AF_INET, socket.AF_INET6):
+        for info in infos:
+            if info[0] != family:
+                continue
+            ip = info[4][0]
+            if ip not in out:
+                out.append(ip)
+    return out
+
+
+def _pick_ip(ips: list[str], exclude: str | None = None) -> str | None:
+    """轮换 CDN 节点；重试时避开刚失败的那个 IP。"""
+    global _ip_idx
+    if not ips:
+        return None
+    now = time.time()
+    healthy = [ip for ip in ips if _ip_bad_until.get(ip, 0) <= now]
+    candidates = healthy or list(ips)
+    for _ in range(len(candidates)):
+        ip = candidates[_ip_idx % len(candidates)]
+        _ip_idx += 1
+        if ip != exclude:
+            return ip
+    return candidates[_ip_idx % len(candidates)]
+
+
+def _mark_ip_bad(ip: str | None, ttl: float = 300.0) -> None:
+    """把刚失败的节点临时降级，避免后续分类继续优先撞上去。"""
+    if ip:
+        _ip_bad_until[ip] = time.time() + ttl
+
+
+def _is_node_level_error(e: Exception) -> bool:
+    low = str(e).lower()
+    return any(k in low for k in (
+        "certificate", "ssl", "timed out", "timeout", "network is unreachable",
+        "connection refused", "connection reset", "getaddrinfo",
+    ))
 
 
 _legacy_written = False
@@ -235,15 +332,20 @@ def _pick_ua(exclude: str | None = None) -> str:
     return UA_POOL[_ua_idx % n]
 
 
-def _post(opener, body_hex: str, ua: str) -> str:
-    """POST 加密请求，带指数退避重试"""
+def _post(body_hex: str, ua: str, ips: list[str] | None = None) -> str:
+    """POST 加密请求，带指数退避、UA 轮换和 CDN 节点轮换。"""
     last = None
-    waits = (3, 6, 12)
+    last_ip = None
+    waits = (3, 10, 30, 60)
     for i in range(max(1, config.HTTP_RETRIES)):
-        # 源站按「IP + UA」指纹分别限流，同一个 UA 连续重试必然连败；
-        # 每次重试换一个 UA，等于换一个配额池，才能真的重试成功。
+        # 源站按「IP + UA」指纹分别限流；同时不同 CDN 节点可能挂着不同批次
+        # 的证书（旧证书过期后会报 CERTIFICATE_VERIFY_FAILED）。所以每次重试
+        # 同时换 UA 和解析到的源站节点，而不是只换 UA。
         cur_ua = ua if i == 0 else _pick_ua(exclude=ua)
+        ip = _pick_ip(ips or [], exclude=last_ip)
+        last_ip = ip
         try:
+            opener = _build_opener(ip)
             req = urllib.request.Request(
                 config.API_URL, data=body_hex.encode(), method="POST", headers={
                     "User-Agent": cur_ua,
@@ -259,14 +361,18 @@ def _post(opener, body_hex: str, ua: str) -> str:
             return decrypt_body(data["body"])
         except Exception as e:
             last = e
+            if _is_node_level_error(e):
+                _mark_ip_bad(ip)
             if i < config.HTTP_RETRIES - 1:
                 w = waits[i] if i < len(waits) else waits[-1]
-                print(f"  [fetch] 请求失败，{w}s 后重试({i + 2}/{config.HTTP_RETRIES})：{e}")
+                node = f"节点 {ip}，" if ip else ""
+                print(f"  [fetch] 请求失败（{node}{w}s 后重试"
+                      f"({i + 2}/{config.HTTP_RETRIES})）：{e}")
                 time.sleep(w)
     raise FetchError(str(last))
 
 
-def _fetch_cell(opener, t1: str, t2: str, ua: str) -> list:
+def _fetch_cell(t1: str, t2: str, ua: str, ips: list[str] | None = None) -> list:
     """抓一个分类（type1/type2）的全量资费，按 name 去重"""
     params = {
         "cellNum": "99999999999",
@@ -280,7 +386,7 @@ def _fetch_cell(opener, t1: str, t2: str, ua: str) -> list:
         "limit": 10000,
         "xk": str(uuid.uuid4()),
     }
-    plain = _post(opener, encrypt_params(params), ua)
+    plain = _post(encrypt_params(params), ua, ips)
     data = json.loads(plain)
     beans = ((data or {}).get("data") or {}).get("beans") or []
     items = {}
@@ -312,7 +418,11 @@ def fetch_all(verbose: bool = True) -> dict:
       }
     """
     _ensure_legacy_ssl_conf()
-    opener = _build_opener()
+    ips = _resolve_api_ips()
+    if verbose:
+        host = urllib.parse.urlparse(config.API_URL).hostname or config.API_URL
+        print(f"  [fetch] 源站 {host} 解析节点："
+              f"{', '.join(ips) if ips else '（由系统解析）'}")
     merged: dict = {}
     errors: list = []
     cells: dict = {}
@@ -322,7 +432,7 @@ def fetch_all(verbose: bool = True) -> dict:
         ua = _pick_ua()
         label = f"{TYPE1_CN.get(t1, t1)}/{TYPE2_CN.get(t2, t2)}"
         try:
-            items = _fetch_cell(opener, t1, t2, ua)
+            items = _fetch_cell(t1, t2, ua, ips)
             for it in items:
                 merged.setdefault(it["name"], it)
             cells[f"{t1},{t2}"] = len(items)

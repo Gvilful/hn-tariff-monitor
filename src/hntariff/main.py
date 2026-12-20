@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import os
+import datetime
+import re
 import sys
 import time
 import traceback
@@ -58,6 +60,143 @@ EXIT_CODE = {
     "notify_error": 6,
     "notify_skipped": 6,
 }
+
+# 同一类故障在冷却期内合并成一封邮件；成功一轮后立即清零，下一次故障仍会告警。
+ALERT_COOLDOWN_HOURS = float(os.getenv("HN_ALERT_COOLDOWN_HOURS", "6"))
+ALERT_COOLDOWN_SEC = max(0, int(ALERT_COOLDOWN_HOURS * 3600))
+
+# GitHub 的 schedule 会被延迟数十分钟到数小时送达；同 slot 已由 ticker
+# 成功跑过时，延迟的 schedule 轮次直接跳过，避免重复抓取/重复告警。
+SCHEDULE_DUP_GUARD_SEC = max(600, int(config.CHECK_INTERVAL_SEC * 0.95))
+
+_CST = datetime.timezone(datetime.timedelta(hours=8))
+
+
+def _cst_now() -> datetime.datetime:
+    return datetime.datetime.now(_CST)
+
+
+def _error_signature(errors=None, text: str = "") -> str:
+    """把不同分类/不同轮次的同类异常归一成稳定指纹，用于告警去重。"""
+    parts = [str(e) for e in (errors or []) if str(e).strip()]
+    if text:
+        parts.append(str(text))
+    sigs: set[str] = set()
+    for s in parts:
+        low = s.lower()
+        if "certificate has expired" in low:
+            sigs.add("tls:certificate_expired")
+        elif "certificate_verify_failed" in low or "certificate verify failed" in low:
+            sigs.add("tls:certificate_verify_failed")
+        elif "sslv3_alert_handshake_failure" in low or "handshake failure" in low:
+            sigs.add("tls:handshake_failure")
+        elif "unsafe legacy renegotiation" in low:
+            sigs.add("tls:legacy_renegotiation")
+        elif "timed out" in low or "timeout" in low:
+            sigs.add("network:timeout")
+        elif "network is unreachable" in low:
+            sigs.add("network:unreachable")
+        elif ("name or service not known" in low
+              or "temporary failure in name resolution" in low
+              or "getaddrinfo" in low):
+            sigs.add("network:dns")
+        elif ("connection refused" in low or "connection reset" in low
+              or "no route to host" in low):
+            sigs.add("network:connection")
+        elif re.search(r"http error 429|status.{0,8}429|too many requests", low):
+            sigs.add("http:429")
+        elif re.search(r"http error 403|status.{0,8}403|forbidden", low):
+            sigs.add("http:403")
+        elif re.search(r"http error 5\d\d|status.{0,8}5\d\d", low):
+            sigs.add("http:5xx")
+        elif "响应无 body" in s:
+            sigs.add("parse:empty_body")
+        elif "json" in low or "解密" in s or "padding" in low:
+            sigs.add("parse:decode")
+        elif "条数异常" in s or "仅为上轮" in s or "只抓到" in s:
+            sigs.add("guard:abnormal_drop")
+        elif "复核" in s:
+            sigs.add("guard:recheck")
+        else:
+            n = re.sub(r"^\[[^\]]+\]\s*", "", s.strip())
+            n = re.sub(r"\d+", "N", n)
+            sigs.add("other:" + n[:80])
+    return "|".join(sorted(sigs)) or "unknown"
+
+
+def _notify_error(message: str, *, detail: str = "", signature: str) -> bool:
+    """发送告警，但同一指纹在冷却期内只发一封，并累计合并次数。"""
+    state = snapshot.load_alert_state()
+    now = time.time()
+    same = state.get("signature") == signature
+    last = float(state.get("last_sent_epoch") or 0)
+    if same and last and ALERT_COOLDOWN_SEC > 0 and (now - last) < ALERT_COOLDOWN_SEC:
+        state["suppressed"] = int(state.get("suppressed") or 0) + 1
+        state["last_suppressed_at"] = notifier._now_str()
+        snapshot.save_alert_state(state)
+        print(f"[notify] 同类告警（{signature}）仍在 {ALERT_COOLDOWN_HOURS:g} 小时冷却期，"
+              f"本轮不重复发信（已合并 {state['suppressed']} 次）")
+        return False
+
+    merged = int(state.get("suppressed") or 0) if same else 0
+    if merged:
+        message += f"\n说明：同类故障连续发生，期间另有 {merged} 轮未重复发信，已合并到本封告警。"
+        detail = (detail + "\n" if detail else "") + f"已合并的同类失败轮次：{merged}"
+    try:
+        ok = notifier.send_error_alert(message, detail=detail)
+    except Exception as e:                                # noqa: BLE001
+        print(f"[notify] 异常告警发送失败：{e}")
+        return False
+    if ok:
+        snapshot.save_alert_state({
+            "signature": signature,
+            "first_epoch": (state.get("first_epoch") if same and state.get("first_epoch")
+                            else now),
+            "last_sent_epoch": now,
+            "last_sent_at": notifier._now_str(),
+            "sent_count": ((int(state.get("sent_count") or 0) + 1) if same else 1),
+            "suppressed": 0,
+        })
+        print(f"[notify] 告警邮件已发送（同类已合并 {merged} 次）" if merged
+              else "[notify] 告警邮件已发送")
+    return ok
+
+
+def _clear_alert_incident() -> None:
+    """成功一轮后清掉当前故障指纹，下一次新故障仍立即告警。"""
+    state = snapshot.load_alert_state()
+    if state.get("signature"):
+        state["signature"] = ""
+        state["suppressed"] = 0
+        state["first_epoch"] = 0
+        state["resolved_at"] = notifier._now_str()
+        snapshot.save_alert_state(state)
+    else:
+        snapshot.ensure_alert_state()
+
+
+def _recent_success_age_sec() -> float | None:
+    for r in snapshot.load_runs():
+        if not r.get("ok"):
+            continue
+        try:
+            ts = datetime.datetime.strptime(
+                str(r.get("ts")), "%Y-%m-%d %H:%M:%S").replace(tzinfo=_CST)
+        except Exception:
+            continue
+        age = (_cst_now() - ts).total_seconds()
+        return max(0.0, age)
+    return None
+
+
+def _schedule_duplicate_age() -> float | None:
+    """仅对 GitHub 延迟送达的 schedule 触发做同 slot 去重。"""
+    if (os.getenv("GITHUB_EVENT_NAME") or "").strip().lower() != "schedule":
+        return None
+    age = _recent_success_age_sec()
+    if age is not None and age < SCHEDULE_DUP_GUARD_SEC:
+        return age
+    return None
 
 
 def _state_sync_enabled() -> bool:
@@ -200,11 +339,20 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
         print(f"[state] {msg}")
         snapshot.record_run(False, 0, [msg], "快照同步失败，跳过本轮")
         if send_mail:
-            try:
-                notifier.send_error_alert(msg, detail=state_err)
-            except Exception as e:                        # noqa: BLE001
-                print(f"[notify] 异常告警发送失败：{e}")
+            _notify_error(msg, detail=state_err,
+                          signature="state:" + _error_signature([state_err or msg]))
         return {"status": "state_error", "error": state_err}
+
+    snapshot.ensure_alert_state()
+
+    # GitHub schedule 可能延迟几十分钟到几小时送达；如果同一个 slot 已经由
+    # ticker 成功跑过，这一轮就是重复轮次。不要抓取、不要发信，也不要改写
+    # 站点状态（否则会把「成功」改回失败）。
+    dup_age = _schedule_duplicate_age()
+    if dup_age is not None:
+        print(f"[schedule] 最近 {dup_age / 60:.1f} 分钟前已成功抓取，本轮是延迟送达的"
+              "重复 cron，跳过抓取与告警。")
+        return {"status": "duplicate_skipped", "recent_success_age_sec": int(dup_age)}
 
     print(f"\n{'=' * 60}")
     print(f"[{fetcher._now_str()}] 开始抓取 {config.SOURCE_NAME}")
@@ -220,13 +368,11 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
         print(f"[异常] 抓取不完整，跳过比对，不覆盖基线。原因：{detail}")
         snapshot.record_run(False, len(items), errors, "抓取失败，跳过比对")
         if send_mail:
-            try:
-                notifier.send_error_alert(
-                    f"本轮抓取失败，已跳过比对，基线快照未受影响。\n原因：{detail}",
-                    detail="\n".join(errors),
-                )
-            except Exception as e:
-                print(f"[notify] 异常告警发送失败：{e}")
+            _notify_error(
+                f"本轮抓取失败，已跳过比对，基线快照未受影响。\n原因：{detail}",
+                detail="\n".join(errors),
+                signature=_error_signature(errors),
+            )
         # 关键：抓取失败时站点必须继续展示上一次成功的基线，
         # 否则瞬时故障会把页面清成 0 条，比不更新更糟。
         prev = snapshot.load_baseline()
@@ -239,6 +385,7 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
     if baseline is None or init:
         snapshot.save_baseline(data)
         snapshot.record_run(True, len(items), [], "首次建立基线" if baseline is None else "手动重建基线")
+        _clear_alert_incident()
         print(f"[基线] 已建立基线快照，共 {len(items)} 条。本轮不发送变更通知。")
         if send_mail:
             try:
@@ -254,12 +401,9 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
         print(f"[护栏] {why}；跳过比对，不覆盖基线")
         snapshot.record_run(False, len(items), [why], "条数异常骤减，跳过比对")
         if send_mail:
-            try:
-                notifier.send_error_alert(
-                    f"本轮抓到的条数异常偏少，已跳过比对以免误报「大量下架」。\n{why}",
-                    detail=why)
-            except Exception as e:
-                print(f"[notify] 异常告警发送失败：{e}")
+            _notify_error(
+                f"本轮抓到的条数异常偏少，已跳过比对以免误报「大量下架」。\n{why}",
+                detail=why, signature=_error_signature([why]))
         _build_and_publish(data=baseline, last_run=snapshot.last_run())
         return {"status": "abnormal_drop", "reason": why, "total": len(items)}
 
@@ -298,12 +442,9 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
             print(f"[异常] {note}")
             snapshot.record_run(False, len(items), [note], "下架复核未通过，跳过本轮")
             if send_mail:
-                try:
-                    notifier.send_error_alert(
-                        f"本轮检测到下架，但二次复核未能确认，已跳过比对以免误报。\n{note}",
-                        detail=note)
-                except Exception as e:                    # noqa: BLE001
-                    print(f"[notify] 异常告警发送失败：{e}")
+                _notify_error(
+                    f"本轮检测到下架，但二次复核未能确认，已跳过比对以免误报。\n{note}",
+                    detail=note, signature=_error_signature([note]))
             _build_and_publish(data=baseline, last_run=snapshot.last_run())
             return {"status": "recheck_error", "reason": note, "total": len(items)}
 
@@ -360,6 +501,7 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
         snapshot.save_baseline(data)
         snapshot.append_history(report)
         snapshot.record_run(True, len(items), [], diff.summarize(d))
+        _clear_alert_incident()
         _build_and_publish(data=data, last_run=snapshot.last_run(), report=report)
         return {
             "status": "changed",
@@ -372,6 +514,7 @@ def run_once(send_mail: bool = True, init: bool = False) -> dict:
     # ---------- 情况 D2：无实质变化 ----------
     snapshot.save_baseline(data)
     snapshot.record_run(True, len(items), [], diff.summarize(d))
+    _clear_alert_incident()
 
     # 无实质变化
     print("[比对] 无实质变化，不发送邮件。")
@@ -467,7 +610,9 @@ def main():
                 print(f"[error] 本轮异常，{config.CHECK_INTERVAL_SEC}s 后继续：\n{err}")
                 try:
                     snapshot.record_run(False, 0, [err.splitlines()[-1]], "未捕获异常")
-                    notifier.send_error_alert("监控进程本轮抛出未捕获异常", detail=err[:2000])
+                    _notify_error(
+                        "监控进程本轮抛出未捕获异常", detail=err[:2000],
+                        signature="crash:" + _error_signature([err.splitlines()[-1]]))
                 except Exception:
                     pass
             time.sleep(config.CHECK_INTERVAL_SEC)

@@ -6,6 +6,7 @@
     baseline.json           当前基线（= 最近一次成功抓取的完整数据）
     history.json            变更历史（按时间倒序累积）
     runs.json               每轮抓取的运行记录（成功/失败、条数、错误）
+    alert_state.json        告警去重状态（同类故障冷却、合并次数）
     versions/
       20261129-160000.json  每版快照留档，可回溯任意历史版本
 
@@ -36,6 +37,10 @@ def _history_path() -> str:
 
 def _runs_path() -> str:
     return os.path.join(config.SNAPSHOT_DIR, "runs.json")
+
+
+def _alert_path() -> str:
+    return os.path.join(config.SNAPSHOT_DIR, "alert_state.json")
 
 
 def load_json(path: str, default=None):
@@ -146,5 +151,27 @@ def record_run(ok: bool, total: int, errors=None, note: str = ""):
 
 
 def last_run():
-    runs = load_json(_runs_path(), []) or []
+    runs = load_runs()
     return runs[0] if runs else None
+
+
+def load_runs() -> list:
+    """读取运行记录（列表头部=最新）。"""
+    return load_json(_runs_path(), []) or []
+
+
+def load_alert_state() -> dict:
+    """读取告警去重状态；文件不存在或损坏时返回空字典。"""
+    state = load_json(_alert_path(), {})
+    return state if isinstance(state, dict) else {}
+
+
+def save_alert_state(state: dict) -> None:
+    """原子保存告警去重状态。"""
+    save_json(_alert_path(), state or {})
+
+
+def ensure_alert_state() -> None:
+    """确保告警状态文件存在，便于 state 分支首次同步。"""
+    if not os.path.isfile(_alert_path()):
+        save_alert_state({})

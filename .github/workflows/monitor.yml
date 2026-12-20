@@ -108,7 +108,7 @@ jobs:
   # event=schedule 是 0 条），所以靠「每轮结束拉起一个 ticker、ticker
   # 睡到下一时段再 dispatch 下一轮」来自链。无论本轮成败都续：
   # 失败了更需要让下一轮跑起来；两个触发途径同时到点由 ticker 内的
-  # 25 分钟去重兜住，不会重复发信。
+  # 10 分钟去重兜住；更晚送达的重复 schedule 由 main.py 按最近成功轮次跳过。
   spawn:
     name: 续链（拉起定时链）
     needs: [check]
