@@ -1,5 +1,19 @@
 [
  {
+  "ts": "2026-12-20 21:38:56",
+  "ok": false,
+  "total": 0,
+  "errors": [
+   "[个人资费/套餐] <urlopen error [Errno 101] Network is unreachable>",
+   "[个人资费/加装包] <urlopen error [Errno 101] Network is unreachable>",
+   "[个人资费/营销活动] <urlopen error [Errno 101] Network is unreachable>",
+   "[政企资费/套餐] <urlopen error [Errno 101] Network is unreachable>",
+   "[政企资费/加装包] <urlopen error [Errno 101] Network is unreachable>",
+   "[政企资费/营销活动] <urlopen error [Errno 101] Network is unreachable>"
+  ],
+  "note": "抓取失败，跳过比对"
+ },
+ {
   "ts": "2026-12-20 21:01:35",
   "ok": true,
   "total": 1544,
