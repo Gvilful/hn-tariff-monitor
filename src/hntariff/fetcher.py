@@ -344,8 +344,9 @@ def _post(body_hex: str, ua: str, ips: list[str] | None = None) -> str:
     """POST 加密请求，带指数退避、UA 轮换和 CDN 节点轮换。"""
     last = None
     last_ip = None
-    pinned = False
-    waits = (3, 10, 30, 60)
+    # 3 次退避合计 65s，覆盖源站 DNS 常见的 60s TTL，给重新解析到
+    # 其他 CDN 节点留出时间；最坏一轮仍在 workflow 35 分钟超时内。
+    waits = (5, 15, 45, 90)
     for i in range(max(1, config.HTTP_RETRIES)):
         # 源站按「IP + UA」指纹分别限流；同时不同 CDN 节点可能挂着不同批次
         # 的证书（旧证书过期后会报 CERTIFICATE_VERIFY_FAILED）。所以每次重试
@@ -354,8 +355,7 @@ def _post(body_hex: str, ua: str, ips: list[str] | None = None) -> str:
         try:
             # 第一次尝试完全沿用系统解析（和旧版本一致）；只有遇到 TLS
             # 证书错误后才切到按 IP 轮换，专门绕开挂旧证书的 CDN 节点。
-            if i > 0 and (pinned or _is_cert_error(last)):
-                pinned = True
+            if i > 0 and _is_cert_error(last):
                 fresh = _resolve_api_ips() or (ips or [])
                 ip = _pick_ip(fresh, exclude=last_ip)
                 last_ip = ip
