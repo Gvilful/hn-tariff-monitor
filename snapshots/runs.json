@@ -1,5 +1,12 @@
 [
  {
+  "ts": "2026-12-21 15:01:58",
+  "ok": true,
+  "total": 1537,
+  "errors": [],
+  "note": "无变化"
+ },
+ {
   "ts": "2026-12-21 12:01:58",
   "ok": true,
   "total": 1537,
@@ -1410,14 +1417,5 @@
   "total": 1546,
   "errors": [],
   "note": "无变化"
- },
- {
-  "ts": "2026-11-29 16:45:24",
-  "ok": false,
-  "total": 1507,
-  "errors": [
-   "[政企资费/套餐] <urlopen error [SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] ssl/tls alert handshake failure (_ssl.c:1010)>"
-  ],
-  "note": "抓取失败，跳过比对"
  }
 ]
