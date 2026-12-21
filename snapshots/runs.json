@@ -1,5 +1,12 @@
 [
  {
+  "ts": "2026-12-21 12:01:58",
+  "ok": true,
+  "total": 1537,
+  "errors": [],
+  "note": "下架 7、仅描述变更 1（不通知）"
+ },
+ {
   "ts": "2026-12-21 09:01:27",
   "ok": true,
   "total": 1544,
@@ -1412,12 +1419,5 @@
    "[政企资费/套餐] <urlopen error [SSL: SSLV3_ALERT_HANDSHAKE_FAILURE] ssl/tls alert handshake failure (_ssl.c:1010)>"
   ],
   "note": "抓取失败，跳过比对"
- },
- {
-  "ts": "2026-11-29 16:42:36",
-  "ok": true,
-  "total": 1546,
-  "errors": [],
-  "note": "手动重建基线"
  }
 ]
