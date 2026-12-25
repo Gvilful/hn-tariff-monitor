@@ -1,8 +1,9 @@
 {
- "signature": "guard:abnormal_drop",
- "first_epoch": 1798203660.1850367,
+ "signature": "",
+ "first_epoch": 0,
  "last_sent_epoch": 1798203660.1850367,
  "last_sent_at": "2026-12-25 21:01:02",
  "sent_count": 1,
- "suppressed": 0
+ "suppressed": 0,
+ "resolved_at": "2026-12-26 00:01:47"
 }
