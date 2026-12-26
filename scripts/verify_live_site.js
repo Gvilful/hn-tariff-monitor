@@ -11,7 +11,13 @@
 //   3) 不能只等 stTotal 出数字。stTotal 来自 latest.json（很小），而资费卡片要等
 //      current.json 渲染完才有。只等 stTotal 会在慢网下拿到「卡片 0 张」。
 //      改为：等 window.__HN__ 出现且 itemCount > 0（app.js 在全部渲染完成后才挂这个钩子）。
-const { JSDOM } = require('/tmp/hnt/node_modules/jsdom');
+// 优先使用项目内依赖；保留旧路径仅为兼容历史离线环境。
+let JSDOM;
+try {
+  ({ JSDOM } = require('jsdom'));
+} catch (e) {
+  ({ JSDOM } = require('/tmp/hnt/node_modules/jsdom'));
+}
 const fs = require('fs');
 const path = require('path');
 

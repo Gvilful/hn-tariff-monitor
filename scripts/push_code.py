@@ -32,7 +32,7 @@ TIMEOUT = 60
 
 # 明确排除的目录与文件（相对 ROOT）
 EXCLUDE_DIRS = {
-    ".git", "__pycache__", "snapshots", "logs", ".tmp",
+    ".git", "__pycache__", "snapshots", "logs", ".tmp", "node_modules",
 }
 # 多段路径的排除（按段匹配覆盖不到，需要整段前缀比对）
 EXCLUDE_PREFIX_DIRS = (

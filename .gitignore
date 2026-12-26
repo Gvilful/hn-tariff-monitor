@@ -13,6 +13,7 @@ __pycache__/
 *.log
 
 # 本地产物 / 临时
+node_modules/
 site/data/current.json
 .tmp/
 

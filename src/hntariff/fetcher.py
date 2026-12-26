@@ -374,7 +374,14 @@ def _post(body_hex: str, ua: str, ips: list[str] | None = None) -> str:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
             if not data.get("body"):
                 raise FetchError(f"响应无 body 字段：{str(data)[:200]}")
-            return decrypt_body(data["body"])
+            plain = decrypt_body(data["body"])
+            # HTTP 200 也可能是源站限流后返回的空分类。把它当作请求失败，
+            # 才能进入现有的退避与换 UA 重试，而不是被下游当成正常空结果。
+            payload = json.loads(plain)
+            beans = ((payload or {}).get("data") or {}).get("beans")
+            if not beans:
+                raise FetchError("响应成功但分类数据为空，疑似源站限流降级")
+            return plain
         except Exception as e:
             last = e
             if ip and _is_node_level_error(e):
