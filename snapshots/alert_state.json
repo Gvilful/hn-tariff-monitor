@@ -4,5 +4,6 @@
  "last_sent_epoch": 1798873307.5763917,
  "last_sent_at": "2027-01-02 15:01:51",
  "sent_count": 6,
- "suppressed": 0
+ "suppressed": 1,
+ "last_suppressed_at": "2027-01-02 15:28:25"
 }
